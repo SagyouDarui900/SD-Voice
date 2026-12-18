@@ -1,0 +1,15 @@
+build/
+build-asan/
+out/
+dist/
+.vs/
+.vscode/
+*.user
+*.suo
+*.sdf
+*.opensdf
+*.db
+.DS_Store
+Thumbs.db
+*.zip
+*.vst3

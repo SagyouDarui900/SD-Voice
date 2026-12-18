@@ -1,0 +1,213 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Least privilege: the build jobs only read the repository. The
+# release job below is the only one with write access, and it runs
+# on tags only.
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install JUCE Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Run Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure CMake
+        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+
+      # Build all targets including the tests. Building only the VST3
+      # target would leave the tests unbuilt and ctest would report
+      # Not Run.
+      - name: Build VST3 and Tests
+        run: cmake --build build --config Release
+
+      - name: Run Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      # VST3 validation with pluginval (strictness 5, GUI tests
+      # skipped: the runner is headless). A non-zero exit fails the
+      # job; the JUnit report is uploaded even on failure.
+      - name: Validate VST3 with pluginval
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path reports
+          $zip = "pluginval_Windows.zip"
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath pluginval -Force
+          $exe = (Get-ChildItem -Path "pluginval" -Recurse -Filter "pluginval.exe" | Select-Object -First 1).FullName
+          if (-not $exe) { throw "pluginval.exe not found in downloaded archive" }
+          $vst3Path = (Get-ChildItem -Path "build" -Recurse -Directory -Filter "SD-Voice.vst3" | Select-Object -First 1).FullName
+          if (-not $vst3Path) { throw "SD-Voice.vst3 not found under build/" }
+          & $exe validate --strictness-level 5 --skip-gui-tests --junit-xml reports/pluginval.xml "$vst3Path"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload pluginval Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SD-Voice-pluginval
+          path: reports/pluginval.xml
+
+      - name: Prepare Artifact
+        shell: pwsh
+        run: |
+          $vst3Path = "build/SD-Voice_artefacts/Release/VST3/SD-Voice.vst3"
+          if (-not (Test-Path $vst3Path)) {
+            $vst3Path = (Get-ChildItem -Path "build" -Recurse -Filter "SD-Voice.vst3").FullName
+          }
+          New-Item -ItemType Directory -Force -Path "dist/SD-Voice"
+          Copy-Item -Recurse -Force $vst3Path "dist/SD-Voice/"
+          Copy-Item "README.md" "dist/SD-Voice/"
+          Copy-Item "README.en.md" "dist/SD-Voice/"
+          Copy-Item "LICENSE" "dist/SD-Voice/"
+          $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "latest" }
+          $zipName = "SD-Voice-${tag}-win64-vst3.zip"
+          Compress-Archive -Path "dist/SD-Voice/*" -DestinationPath $zipName
+          echo "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -ne "main" -and $env:GITHUB_REF_NAME -ne "master" -and $env:GITHUB_REF_NAME -notmatch '/') {
+            $env:GITHUB_REF_NAME
+          } else {
+            "latest"
+          }
+          $ver = $tag -replace '^v', ''
+          if ($ver -eq "latest") { $ver = "0.0.0" }
+          $vst3Path = "build/SD-Voice_artefacts/Release/VST3/SD-Voice.vst3"
+          if (-not (Test-Path $vst3Path)) {
+            $vst3Path = (Get-ChildItem -Path "build" -Recurse -Directory -Filter "SD-Voice.vst3" | Select-Object -First 1).FullName
+          }
+          $vst3Path = (Resolve-Path $vst3Path).Path
+          $setupBase = "SD-Voice-${tag}-win64-setup"
+          & $iscc `
+            "/DMyAppVersion=$ver" `
+            "/DVst3SourceDir=$vst3Path" `
+            "/DOutputDirPath=$((Get-Location).Path)" `
+            "/DOutputFileBase=$setupBase" `
+            "installer/SD-Voice.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          echo "SETUP_NAME=${setupBase}.exe" >> $env:GITHUB_ENV
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SD-Voice-Windows-x64
+          path: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.SETUP_NAME }}
+
+  asan-ubsan:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install JUCE Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev
+
+      - name: Configure CMake
+        run: >
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build-asan
+
+      - name: Run Tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: ctest --test-dir build-asan -C Debug --output-on-failure
+
+  # Runs only on version tags (e.g. v0.1.0). No tag is created by
+  # this workflow; tagging is a manual step.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: SD-Voice-Windows-x64
+
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            SD-Voice-*-win64-vst3.zip
+            SD-Voice-*-win64-setup.exe
