@@ -2,15 +2,15 @@
 
 [日本語](README.md) | [English](README.en.md)
 
-> **v0.1.0 is unreleased.** All 8 stages of the signal chain, the A/B slots, and the editor are implemented, and there is no distributable build yet.
+> **v0.1.0 was released (2026-12-18).** All 8 stages of the signal chain, the A/B slots, and the editor are implemented.
 
 A 64-bit VST3 effect plugin that makes manually assembled vocals for otoMAD / YTPMV (singing voice cut into single notes and spliced together) and dialogue-matching tracks easier to hear. Its purpose is to tame sibilance and resonance peaks, make breaths and plosives less prominent, and even out level differences between segments. The specification is based on the SD-Voice specification v2 (`SD-Voice-spec-v2.md`).
 
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8.0.6 (C++20)
-- **Version**: 0.1.0 (unreleased)
-- **License**: JUCE 8 is available under AGPLv3 or a commercial license. The scaffold LICENSE will be AGPLv3, but whether to use AGPLv3 or a commercial license will be decided before v0.1.0 (see "License").
+- **Version**: 0.1.0 (released 2026-12-18)
+- **License**: AGPLv3 (see LICENSE). JUCE 8 is available under AGPLv3 or a commercial license; v0.1.0 is distributed under AGPLv3. Switching to a commercial license remains a future consideration (see "License").
 
 ## Implementation status
 
@@ -140,7 +140,7 @@ Parameters not listed in the table keep their default values. `Deesser Lookahead
 
 ## Installation and Build
 
-v0.1.0 is unreleased, so there is no installer or ZIP yet. After release, install it as follows.
+Install it as follows.
 
 ### Installation (after release)
 
@@ -206,7 +206,7 @@ SD-Voice/
 ├── CMakeLists.txt
 ├── installer/
 │   └── SD-Voice.iss         # Windows installer (Inno Setup)
-├── LICENSE                  # AGPLv3 (placed separately; AGPLv3 / commercial decided before v0.1.0)
+├── LICENSE                  # AGPLv3
 ├── README.md                # Japanese
 ├── README.en.md             # English
 ├── Source/
@@ -224,6 +224,6 @@ SD-Voice/
 ## License
 
 - **Source code**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (`LICENSE`, placed separately)
-- **JUCE 8**: under the [JUCE license terms](https://juce.com/legal/juce-8-licence/). JUCE 8 is available under AGPLv3 or a commercial license, and which one to use will be decided before v0.1.0.
+- **JUCE 8**: under the [JUCE license terms](https://juce.com/legal/juce-8-licence/). JUCE 8 is available under AGPLv3 or a commercial license; v0.1.0 is distributed under AGPLv3.
 
-The current series wording is "own code MIT, VST3 binaries built with JUCE 8 are GPLv3", but AGPLv3 is the accurate term for JUCE 8 binaries, so this will be decided before v0.1.0.
+The current series wording is "own code MIT, VST3 binaries built with JUCE 8 are GPLv3", but AGPLv3 is the accurate term for JUCE 8 binaries. Switching to a commercial license remains a future consideration.
