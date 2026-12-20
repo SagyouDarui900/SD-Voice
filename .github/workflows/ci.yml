@@ -61,7 +61,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Configure CMake
-        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -A x64
 
       # Build all targets including the tests. Building only the VST3
       # target would leave the tests unbuilt and ctest would report
@@ -101,14 +101,18 @@ jobs:
         run: |
           $vst3Path = "build/SD-Voice_artefacts/Release/VST3/SD-Voice.vst3"
           if (-not (Test-Path $vst3Path)) {
-            $vst3Path = (Get-ChildItem -Path "build" -Recurse -Filter "SD-Voice.vst3").FullName
+            $vst3Path = (Get-ChildItem -Path "build" -Recurse -Directory -Filter "SD-Voice.vst3" | Select-Object -First 1).FullName
           }
           New-Item -ItemType Directory -Force -Path "dist/SD-Voice"
           Copy-Item -Recurse -Force $vst3Path "dist/SD-Voice/"
           Copy-Item "README.md" "dist/SD-Voice/"
           Copy-Item "README.en.md" "dist/SD-Voice/"
           Copy-Item "LICENSE" "dist/SD-Voice/"
-          $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "latest" }
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -ne "main" -and $env:GITHUB_REF_NAME -ne "master" -and $env:GITHUB_REF_NAME -notmatch '/') {
+            $env:GITHUB_REF_NAME
+          } else {
+            "latest"
+          }
           $zipName = "SD-Voice-${tag}-win64-vst3.zip"
           Compress-Archive -Path "dist/SD-Voice/*" -DestinationPath $zipName
           echo "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
@@ -119,6 +123,7 @@ jobs:
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -ne "main" -and $env:GITHUB_REF_NAME -ne "master" -and $env:GITHUB_REF_NAME -notmatch '/') {
             $env:GITHUB_REF_NAME
@@ -188,13 +193,13 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1
           UBSAN_OPTIONS: halt_on_error=1
-        run: ctest --test-dir build-asan -C Debug --output-on-failure
+        run: ctest --test-dir build-asan -C Debug -LE perf --output-on-failure
 
   # Runs only on version tags (e.g. v0.1.0). No tag is created by
   # this workflow; tagging is a manual step.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build-windows
+    needs: [build-linux, build-windows, asan-ubsan]
     runs-on: ubuntu-latest
     permissions:
       contents: write

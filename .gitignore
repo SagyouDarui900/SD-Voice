@@ -1,7 +1,12 @@
 build/
+build-*/
 build-asan/
 out/
 dist/
+reports/
+pluginval/
+installer/Output/
+CMakeUserPresets.json
 .vs/
 .vscode/
 *.user
@@ -12,4 +17,10 @@ dist/
 .DS_Store
 Thumbs.db
 *.zip
+*.exe
 *.vst3
+*.pdb
+*.ilk
+*.obj
+*.exp
+*.lib

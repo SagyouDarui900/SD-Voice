@@ -43,6 +43,8 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 [InstallDelete]
 ; Remove legacy manual installation directly under Common Files\VST3
 Type: filesandordirs; Name: "{commoncf64}\VST3\{#MyAppName}.vst3"
+; Clean previous bundle inside SD-Audio before copying the new version
+Type: filesandordirs; Name: "{app}\{#MyAppName}.vst3"
 
 [Files]
-Source: "{#Vst3SourceDir}\*"; DestDir: "{app}\{#MyAppName}.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Vst3SourceDir}\*"; DestDir: "{app}\{#MyAppName}.vst3"; Excludes: "*.pdb,*.ilk,*.exp,*.lib"; Flags: ignoreversion recursesubdirs createallsubdirs

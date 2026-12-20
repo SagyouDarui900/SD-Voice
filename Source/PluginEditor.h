@@ -31,7 +31,7 @@ public:
 private:
     void timerCallback() override;
     void layoutControls (float sc);
-    void updateModuleStates();
+    bool updateModuleStates();
 
     SDVoiceAudioProcessor& audioProcessor;
 
@@ -84,13 +84,17 @@ private:
     juce::Slider deesserMaxReductionKnob;
     juce::Slider deesserReleaseKnob;
     juce::ComboBox lookaheadBox;
+    juce::ComboBox deesserModeBox;
     juce::ToggleButton deltaButton;
+    juce::ToggleButton deesserListenButton;
     juce::ToggleButton deesserButton;
 
     juce::ToggleButton resonanceButton;
+    juce::ToggleButton resDeltaButton;
     juce::Slider resLowKnob;
     juce::Slider resMidKnob;
     juce::Slider resHighKnob;
+    juce::Slider resSharpnessKnob;
     juce::Slider resThresholdKnob;
     juce::Slider resMaxReductionKnob;
     juce::Slider resReleaseKnob;
@@ -120,12 +124,16 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> deesserMaxReductionAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> deesserReleaseAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lookaheadAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> deesserModeAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> deltaAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> deesserListenAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> deesserAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> resonanceAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> resDeltaAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resLowAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resMidAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resHighAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resSharpnessAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resThresholdAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resMaxReductionAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resReleaseAttach;
@@ -154,6 +162,12 @@ private:
     bool dimDeesser = false;
     bool dimResonance = false;
     bool dimToneLevel = false;
+    uint32_t lastModuleStateMask = 0xFFFFFFFFu;
+
+    // Cached static honeycomb rosette path (rebuilt in resized()).
+    juce::Path rosetteFillPath;
+    juce::Path rosetteStrokePath;
+    float rosetteStrokeW = 1.4f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SDVoiceAudioProcessorEditor)
 };

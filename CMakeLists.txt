@@ -14,6 +14,8 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+option(SD_VOICE_COPY_AFTER_BUILD "Copy VST3 plugin after build" OFF)
+
 juce_add_plugin(SD-Voice
     COMPANY_NAME "SD-Audio"
     VERSION 0.1.0
@@ -22,18 +24,16 @@ juce_add_plugin(SD-Voice
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
-    COPY_PLUGIN_AFTER_BUILD TRUE
+    COPY_PLUGIN_AFTER_BUILD ${SD_VOICE_COPY_AFTER_BUILD}
     PLUGIN_MANUFACTURER_CODE SgDr
     PLUGIN_CODE SdVo
     FORMATS VST3
     PRODUCT_NAME "SD-Voice"
 )
 
-juce_add_binary_data(SDVoice_Assets
-    SOURCES
-        Resources/Fonts/Audiowide-Regular.ttf
-        Resources/Fonts/ShareTechMono-Regular.ttf
-)
+# Note: Audiowide / ShareTechMono fonts are not currently loaded by the
+# editor, so they are not embedded here (re-enable together with OFL.txt
+# if custom typefaces are added later).
 
 target_sources(SD-Voice PRIVATE
     Source/PluginProcessor.h
@@ -48,7 +48,6 @@ target_compile_definitions(SD-Voice PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
 )
 
 if (MSVC)
@@ -56,12 +55,12 @@ if (MSVC)
 endif()
 
 target_link_libraries(SD-Voice PRIVATE
-    SDVoice_Assets
     juce::juce_audio_utils
     juce::juce_audio_processors
     juce::juce_dsp
     juce::juce_gui_basics
     juce::juce_gui_extra
+    juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
 )
 
@@ -92,6 +91,7 @@ else()
     target_compile_options(VoicePerfTest PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME VoicePerfTest COMMAND VoicePerfTest)
+set_tests_properties(VoicePerfTest PROPERTIES LABELS "perf")
 
 # ------------------------------------------------------------------------------
 # Processor Test (full SDVoiceAudioProcessor end-to-end verification,
@@ -117,7 +117,6 @@ target_compile_definitions(ProcessorTest PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
     JucePlugin_Name="SD-Voice"
 )
 
@@ -127,7 +126,6 @@ endif()
 
 target_link_libraries(ProcessorTest
     PRIVATE
-        SDVoice_Assets
         juce::juce_audio_utils
         juce::juce_audio_processors
         juce::juce_dsp

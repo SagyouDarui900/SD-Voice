@@ -25,14 +25,14 @@ The signal chain has the following 8 stages, all implemented. Segment level equa
 7. Segment level equalization
 8. Output gain and mix
 
-The parameter list (31 parameters) and the preset list (7 presets) are defined in specification v2; the de-esser (No. 8–14), dynamic resonance suppression (No. 15–21), presence (No. 22–24), and input/output (No. 1, 30, 31) work.
+35 parameters (the 31 spec v2 parameters plus 4 extensions: `Deesser Mode`, `Deesser Listen`, `Resonance Sharpness`, `Resonance Delta`) and 7 factory presets are active. Use the A/B slots at the top (`A` / `B` and `Copy`) to compare two settings (`Deesser Lookahead`, `Deesser Delta`, `Deesser Listen`, and `Resonance Delta` are preserved across switches and presets).
 
 ## Features
 
 - **Mono Low**
-  - Only the Side component below `Mono Low Freq` (`40–200 Hz`, default `120 Hz`) is removed with a Linkwitz-Riley 4th-order (two cascaded 2nd-order lowpasses) high cut. The Mid path is untouched, so a mono source keeps its level and tone. The default is Off, and Off is a bit-exact bypass. The (L+R)/2 summing method is not used.
+  - Only the Side component below `Mono Low Freq` (`40–200 Hz`, default `120 Hz`) is removed with a Linkwitz-Riley 4th-order (two cascaded 2nd-order highpasses). The Mid path is untouched, so a mono source keeps its level and tone. The default is Off, and Off is a bit-exact bypass. The (L+R)/2 summing method is not used.
 - **Plosive suppression**
-  - A plosive segment is detected by a combined gate: a low-frequency (20–120 Hz) energy rise, the LF−MF energy ratio (threshold 12 dB), and the LF crest factor (threshold 8 dB). Only the detected segment has its low band lowered temporarily. The cap is set by `Plosive Amount` (`0–100%`, default `30%`, 100% gives at most 12 dB). The reduction subtracts the low-band component (y -= (1-g)*lfRaw) and does not affect a 2.5 kHz component. The reduction band edge is 120 Hz; whether 150 Hz is better is decided by ear (spec v2, section 5.5). The thresholds are provisional and tuned by ear.
+  - A plosive segment is detected by a combined gate: a low-frequency (20–120 Hz) energy rise, the LF−MF energy ratio (threshold 12 dB), and the LF crest factor (threshold 8 dB). Only the detected segment has its low band lowered temporarily using a dynamic double-precision RBJ low-shelf (120 Hz). The cap is set by `Plosive Amount` (`0–100%`, default `30%`, 100% gives at most 12 dB), and a 2.5 kHz component is unaffected. The reduction band edge is 120 Hz; whether 150 Hz is better is decided by ear (spec v2, section 5.5). The thresholds are provisional and tuned by ear.
 - **Breath adjustment**
   - A breath segment is detected by four conditions: non-voiced (energy in 150–1000 Hz more than 10 dB below broadband), high-frequency (4 kHz and above) energy ratio 0.5 or more, relative level (12 dB or more below the voiced peak), and a gentle rise (fast vs slow broadband RMS ratio between −3 and +5 dB). It is lowered by broadband gain by at most −12 dB (never silenced). With zero-sample delay the duration condition lags, so the first 50 ms after detection starts is untreated, and 500 ms of continuous detection returns the gain automatically. The de-esser lookahead delay line is not shared. The Whisper preset defaults Breath Off.
 - **De-esser (Japanese sibilants, 3–12 kHz)**
@@ -66,12 +66,14 @@ The parameter list (31 parameters) and the preset list (7 presets) are defined i
 
 ## Usage
 
-1. Select a base setting from the preset menu at the top (the mono cleanup, plosive, breath, de-esser, resonance suppression, and presence settings are applied. all stage settings are applied; Deesser Lookahead and Deesser Delta are not overwritten).
+1. Select a base setting from the preset menu at the top (all stage settings are applied; `Deesser Lookahead` and `Deesser Delta` are not overwritten).
 2. Adjust the sibilant detection center frequency with `Deesser Freq` and the detection sensitivity with `Deesser Sensitivity`.
 3. Limit the maximum reduction per sibilant with `Deesser Max Reduction`.
 4. Turn `Deesser Delta` On to listen to only the removed component and check the adjustment.
 5. Adjust each band's suppression with `Resonance Low / Mid / High Amount` and the detection threshold with `Resonance Threshold`. The RES LOW / MID / HIGH meters in the sidebar show each band's GR (0 to -12 dB).
 6. Adjust how easy the voice is to hear with `Presence Freq` and `Presence Gain`.
+7. Even out segment level differences with `Leveler Mode` (Vocal / Fast), `Leveler Strength`, `Leveler Max Correction`, and `Leveler Spill`. Check the correction amount on the bipolar meter (-6 to 0 to +6 dB) on the right side of TONE & LEVEL.
+8. Switch between two settings with the `A` / `B` buttons and copy the current slot to the other with `Copy`.
 
 ### Screen operations
 
@@ -210,7 +212,7 @@ SD-Voice/
 ├── README.md                # Japanese
 ├── README.en.md             # English
 ├── Source/
-│   ├── VoiceEngine.h        # DSP core (de-esser + resonance suppression + presence)
+│   ├── VoiceEngine.h        # DSP core (all 8 stages)
 │   ├── PluginEditor.*       # GUI editor
 │   ├── PluginProcessor.*    # Audio processor and APVTS
 │   └── ui/
@@ -223,7 +225,7 @@ SD-Voice/
 
 ## License
 
-- **Source code**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (`LICENSE`, placed separately)
+- **Source code**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (see `LICENSE`)
 - **JUCE 8**: under the [JUCE license terms](https://juce.com/legal/juce-8-licence/). JUCE 8 is available under AGPLv3 or a commercial license; v0.1.0 is distributed under AGPLv3.
 
 The current series wording is "own code MIT, VST3 binaries built with JUCE 8 are GPLv3", but AGPLv3 is the accurate term for JUCE 8 binaries. Switching to a commercial license remains a future consideration.

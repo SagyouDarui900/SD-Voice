@@ -42,6 +42,7 @@ void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawToggleButton (
     const bool on = button.getToggleState();
     const bool enabled = button.isEnabled();
     const bool abSlot = static_cast<bool> (button.getProperties().getWithDefault ("abSlot", false));
+    const float sc = juce::jmax (0.75f, bounds.getHeight() / 20.0f);
 
     if (abSlot && on)
     {
@@ -57,14 +58,14 @@ void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawToggleButton (
         g.drawRect (bounds, sd::ui::kFrameLine);
         g.setColour (enabled ? p.textMain : p.textDisabled);
     }
-    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (std::max (10.5f, 12.0f * sc), juce::Font::bold));
     g.drawText (button.getButtonText(), bounds, juce::Justification::centred, true);
 
     if (! abSlot)
     {
         // Top-right triangle marker (SD-series single-action /
         // state marker): right triangle in the corner pocket.
-        const float m = 7.0f;
+        const float m = 7.0f * sc;
         juce::Path tri;
         tri.startNewSubPath (bounds.getRight() - m, bounds.getY() + 1.0f);
         tri.lineTo (bounds.getRight() - 1.0f, bounds.getY() + 1.0f);
@@ -74,7 +75,7 @@ void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawToggleButton (
         if (on)
             g.fillPath (tri);
         else
-            g.strokePath (tri, juce::PathStrokeType (1.2f));
+            g.strokePath (tri, juce::PathStrokeType (1.2f * sc));
     }
 }
 
@@ -83,6 +84,7 @@ void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawButtonBackground (
 {
     const auto& p = sd::ui::kPalette;
     const auto bounds = button.getLocalBounds().toFloat();
+    const float sc = juce::jmax (0.75f, bounds.getHeight() / 22.0f);
     g.setColour (shouldDrawButtonAsDown ? p.subDecor : p.baseBg);
     g.fillRect (bounds);
     g.setColour (p.mainAccent);
@@ -91,7 +93,7 @@ void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawButtonBackground (
     // corner (SD-Blast RND pattern).
     if (static_cast<bool> (button.getProperties().getWithDefault ("singleAction", false)))
     {
-        const float m = 7.0f;
+        const float m = 7.0f * sc;
         juce::Path tri;
         tri.startNewSubPath (bounds.getRight() - m, bounds.getY() + 1.0f);
         tri.lineTo (bounds.getRight() - 1.0f, bounds.getY() + 1.0f);
@@ -106,8 +108,9 @@ void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawButtonText (
     juce::Graphics& g, juce::TextButton& button, bool, bool)
 {
     const auto& p = sd::ui::kPalette;
+    const float sc = juce::jmax (0.75f, static_cast<float> (button.getHeight()) / 22.0f);
     g.setColour (button.isEnabled() ? p.textMain : p.textDisabled);
-    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (std::max (10.5f, 12.0f * sc), juce::Font::bold));
     g.drawText (button.getButtonText(), button.getLocalBounds(),
                 juce::Justification::centred, true);
 }
@@ -156,7 +159,7 @@ void drawSectionHeader (juce::Graphics& g, juce::Rectangle<float> bounds,
     g.fillRect (bounds);
     g.setColour (p.textInverted);
     g.setFont (juce::FontOptions (guardedFontSize (13.0f, sc), juce::Font::bold));
-    g.drawText (text, bounds.reduced (8.0f, 0.0f),
+    g.drawText (text, bounds.reduced (8.0f * sc, 0.0f),
                 juce::Justification::centredLeft, true);
 }
 
@@ -183,7 +186,10 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     for (int i = 0; i < SDVoiceAudioProcessor::getNumPresets(); ++i)
         presetBox.addItem (SDVoiceAudioProcessor::getPresetName (i), i + 1);
     presetBox.addItem ("Custom", 8);
-    presetBox.setSelectedId (audioProcessor.getSavedPresetIndex() + 1);
+    presetBox.setItemEnabled (8, false);
+    const int initialPreset = audioProcessor.getSavedPresetIndex();
+    presetBox.setSelectedId (initialPreset >= 0 ? initialPreset + 1 : 8,
+                             juce::dontSendNotification);
     presetBox.onChange = [this]
     {
         const int idx = presetBox.getSelectedItemIndex();
@@ -193,33 +199,55 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     addAndMakeVisible (presetBox);
 
     // A/B comparison at the top (SD-Blast placement). The slots
-    // live in the processor; only the non-active button
-    // switches. Copy duplicates the current slot into the other
-    // slot without switching.
+    // live in the processor; clickingTogglesState is false so
+    // re-clicking the active slot does not flicker Off before
+    // the next timer tick.
     for (auto* b : { &abAButton, &abBButton })
     {
-        b->setClickingTogglesState (true);
+        b->setClickingTogglesState (false);
         b->getProperties().set ("abSlot", true);
         b->setLookAndFeel (&buttonLookAndFeel);
         addAndMakeVisible (b);
     }
-    abAButton.onClick = [this] { audioProcessor.selectABSlot (0); };
-    abBButton.onClick = [this] { audioProcessor.selectABSlot (1); };
+    abAButton.onClick = [this]
+    {
+        audioProcessor.selectABSlot (0);
+        abAButton.setToggleState (true, juce::dontSendNotification);
+        abBButton.setToggleState (false, juce::dontSendNotification);
+        abCopyButton.setButtonText ("Copy A>B");
+    };
+    abBButton.onClick = [this]
+    {
+        audioProcessor.selectABSlot (1);
+        abAButton.setToggleState (false, juce::dontSendNotification);
+        abBButton.setToggleState (true, juce::dontSendNotification);
+        abCopyButton.setButtonText ("Copy B>A");
+    };
     abCopyButton.getProperties().set ("singleAction", true);
     abCopyButton.setLookAndFeel (&buttonLookAndFeel);
     abCopyButton.onClick = [this] { audioProcessor.copyCurrentToOtherAB(); };
     addAndMakeVisible (abCopyButton);
 
+    // Sync A/B button appearance immediately so opening the editor
+    // never flashes both slots unselected for the first timer tick.
+    const int initActive = audioProcessor.getAbActiveSlot();
+    abAButton.setToggleState (initActive == 0, juce::dontSendNotification);
+    abBButton.setToggleState (initActive == 1, juce::dontSendNotification);
+    abCopyButton.setButtonText (initActive == 0 ? "Copy A>B" : "Copy B>A");
+
     pdcBadge.setText ("PDC", juce::dontSendNotification);
     pdcBadge.setJustificationType (juce::Justification::centred);
+    pdcBadge.setColour (juce::Label::backgroundColourId, sd::ui::kPalette.subDecor);
+    pdcBadge.setColour (juce::Label::outlineColourId, sd::ui::kPalette.mainAccent);
+    pdcBadge.setColour (juce::Label::textColourId, sd::ui::kPalette.textMain);
     addAndMakeVisible (pdcBadge);
 
     for (auto* k : { &inputGainKnob, &monoLowFreqKnob,
                      &plosiveAmountKnob, &breathAmountKnob,
                      &deesserFreqKnob, &deesserSensitivityKnob,
                      &deesserMaxReductionKnob, &deesserReleaseKnob,
-                     &resLowKnob, &resMidKnob, &resHighKnob, &resThresholdKnob,
-                     &resMaxReductionKnob, &resReleaseKnob,
+                     &resLowKnob, &resMidKnob, &resHighKnob, &resSharpnessKnob,
+                     &resThresholdKnob, &resMaxReductionKnob, &resReleaseKnob,
                      &presenceFreqKnob, &presenceGainKnob,
                      &levelerStrengthKnob, &levelerMaxCorrectionKnob, &levelerSpillKnob,
                      &mixKnob, &outputGainKnob })
@@ -234,6 +262,10 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     lookaheadBox.addItem ("5 ms", 3);
     addAndMakeVisible (lookaheadBox);
 
+    deesserModeBox.addItem ("Peak", 1);
+    deesserModeBox.addItem ("Shelf", 2);
+    addAndMakeVisible (deesserModeBox);
+
     levelerModeBox.addItem ("Vocal", 1);
     levelerModeBox.addItem ("Fast", 2);
     addAndMakeVisible (levelerModeBox);
@@ -242,12 +274,15 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     plosiveButton.setButtonText ("Plosive");
     breathButton.setButtonText ("Breath");
     deltaButton.setButtonText ("Delta");
+    deesserListenButton.setButtonText ("SC Listen");
     deesserButton.setButtonText ("Deesser");
     resonanceButton.setButtonText ("Resonance");
+    resDeltaButton.setButtonText ("Delta");
     presenceButton.setButtonText ("Presence");
     levelerButton.setButtonText ("Leveler");
     for (auto* b : { &monoLowButton, &plosiveButton, &breathButton, &deltaButton,
-                     &deesserButton, &resonanceButton, &presenceButton, &levelerButton })
+                     &deesserListenButton, &deesserButton, &resonanceButton,
+                     &resDeltaButton, &presenceButton, &levelerButton })
     {
         b->setLookAndFeel (&buttonLookAndFeel);
         addAndMakeVisible (b);
@@ -269,15 +304,22 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     deesserReleaseAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramDeesserRelease, deesserReleaseKnob);
     lookaheadAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         apvts, SDVoiceAudioProcessor::paramDeesserLookahead, lookaheadBox);
+    deesserModeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        apvts, SDVoiceAudioProcessor::paramDeesserMode, deesserModeBox);
     deltaAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         apvts, SDVoiceAudioProcessor::paramDeesserDelta, deltaButton);
+    deesserListenAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        apvts, SDVoiceAudioProcessor::paramDeesserListen, deesserListenButton);
     deesserAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         apvts, SDVoiceAudioProcessor::paramDeesser, deesserButton);
     resonanceAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         apvts, SDVoiceAudioProcessor::paramResonance, resonanceButton);
+    resDeltaAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        apvts, SDVoiceAudioProcessor::paramResonanceDelta, resDeltaButton);
     resLowAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramResonanceLowAmount, resLowKnob);
     resMidAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramResonanceMidAmount, resMidKnob);
     resHighAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramResonanceHighAmount, resHighKnob);
+    resSharpnessAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramResonanceSharpness, resSharpnessKnob);
     resThresholdAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramResonanceThreshold, resThresholdKnob);
     resMaxReductionAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramResonanceMaxReduction, resMaxReductionKnob);
     resReleaseAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramResonanceRelease, resReleaseKnob);
@@ -295,6 +337,32 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     mixAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramMix, mixKnob);
     outputGainAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramOutputGain, outputGainKnob);
 
+    // Keep the three audition toggles mutually exclusive so the UI
+    // always matches the single signal actually being monitored.
+    auto makeAuditionExclusive = [&apvts] (juce::ToggleButton& self,
+                                           const juce::String& otherIdA,
+                                           const juce::String& otherIdB)
+    {
+        self.onClick = [&apvts, &self, otherIdA, otherIdB]
+        {
+            if (! self.getToggleState())
+                return;
+            if (auto* a = apvts.getParameter (otherIdA); a != nullptr && a->getValue() > 0.5f)
+                a->setValueNotifyingHost (0.0f);
+            if (auto* b = apvts.getParameter (otherIdB); b != nullptr && b->getValue() > 0.5f)
+                b->setValueNotifyingHost (0.0f);
+        };
+    };
+    makeAuditionExclusive (deesserListenButton,
+                           SDVoiceAudioProcessor::paramDeesserDelta,
+                           SDVoiceAudioProcessor::paramResonanceDelta);
+    makeAuditionExclusive (deltaButton,
+                           SDVoiceAudioProcessor::paramDeesserListen,
+                           SDVoiceAudioProcessor::paramResonanceDelta);
+    makeAuditionExclusive (resDeltaButton,
+                           SDVoiceAudioProcessor::paramDeesserListen,
+                           SDVoiceAudioProcessor::paramDeesserDelta);
+
     updateModuleStates();
     startTimerHz (30);
 }
@@ -306,21 +374,22 @@ SDVoiceAudioProcessorEditor::~SDVoiceAudioProcessorEditor()
                      &plosiveAmountKnob, &breathAmountKnob,
                      &deesserFreqKnob, &deesserSensitivityKnob,
                      &deesserMaxReductionKnob, &deesserReleaseKnob,
-                     &resLowKnob, &resMidKnob, &resHighKnob, &resThresholdKnob,
-                     &resMaxReductionKnob, &resReleaseKnob,
+                     &resLowKnob, &resMidKnob, &resHighKnob, &resSharpnessKnob,
+                     &resThresholdKnob, &resMaxReductionKnob, &resReleaseKnob,
                      &presenceFreqKnob, &presenceGainKnob,
                      &levelerStrengthKnob, &levelerMaxCorrectionKnob, &levelerSpillKnob,
                      &mixKnob, &outputGainKnob })
         k->setLookAndFeel (nullptr);
     for (auto* b : { &monoLowButton, &plosiveButton, &breathButton, &deltaButton,
-                     &deesserButton, &resonanceButton, &presenceButton, &levelerButton })
+                     &deesserListenButton, &deesserButton, &resonanceButton,
+                     &resDeltaButton, &presenceButton, &levelerButton })
         b->setLookAndFeel (nullptr);
     abAButton.setLookAndFeel (nullptr);
     abBButton.setLookAndFeel (nullptr);
     abCopyButton.setLookAndFeel (nullptr);
 }
 
-void SDVoiceAudioProcessorEditor::updateModuleStates()
+bool SDVoiceAudioProcessorEditor::updateModuleStates()
 {
     // Off sections stay in fixed positions with dimmed
     // (disabled) controls; see the class comment for the
@@ -338,16 +407,30 @@ void SDVoiceAudioProcessorEditor::updateModuleStates()
     const bool presenceOn = isOn (SDVoiceAudioProcessor::paramPresence);
     const bool levelerOn = isOn (SDVoiceAudioProcessor::paramLeveler);
 
+    const uint32_t mask = (monoOn ? 1u << 0 : 0u)
+                        | (plosiveOn ? 1u << 1 : 0u)
+                        | (breathOn ? 1u << 2 : 0u)
+                        | (deesserOn ? 1u << 3 : 0u)
+                        | (resonanceOn ? 1u << 4 : 0u)
+                        | (presenceOn ? 1u << 5 : 0u)
+                        | (levelerOn ? 1u << 6 : 0u);
+    if (mask == lastModuleStateMask)
+        return false;
+    lastModuleStateMask = mask;
+
     monoLowFreqKnob.setEnabled (monoOn);
     plosiveAmountKnob.setEnabled (plosiveOn);
     breathAmountKnob.setEnabled (breathOn);
     for (auto* k : { &deesserFreqKnob, &deesserSensitivityKnob,
                      &deesserMaxReductionKnob, &deesserReleaseKnob })
         k->setEnabled (deesserOn);
+    deesserModeBox.setEnabled (deesserOn);
     deltaButton.setEnabled (deesserOn);
-    for (auto* k : { &resLowKnob, &resMidKnob, &resHighKnob, &resThresholdKnob,
-                     &resMaxReductionKnob, &resReleaseKnob })
+    deesserListenButton.setEnabled (deesserOn);
+    for (auto* k : { &resLowKnob, &resMidKnob, &resHighKnob, &resSharpnessKnob,
+                     &resThresholdKnob, &resMaxReductionKnob, &resReleaseKnob })
         k->setEnabled (resonanceOn);
+    resDeltaButton.setEnabled (resonanceOn);
     presenceFreqKnob.setEnabled (presenceOn);
     presenceGainKnob.setEnabled (presenceOn);
     levelerModeBox.setEnabled (levelerOn);
@@ -358,18 +441,29 @@ void SDVoiceAudioProcessorEditor::updateModuleStates()
     dimDeesser = ! deesserOn;
     dimResonance = ! resonanceOn;
     dimToneLevel = ! presenceOn && ! levelerOn;
+    return true;
 }
 
 void SDVoiceAudioProcessorEditor::timerCallback()
 {
-    inLevelDb = audioProcessor.getInPeakDb();
-    outLevelDb = audioProcessor.getOutPeakDb();
-    grDb = audioProcessor.getGainReductionDb();
-    plosiveGrDb = audioProcessor.getPlosiveGrDb();
-    breathGrDb = audioProcessor.getBreathGrDb();
+    bool needsRepaint = false;
+    auto updateVal = [&needsRepaint] (float& dst, float src)
+    {
+        if (std::abs (dst - src) > 1e-4f)
+        {
+            dst = src;
+            needsRepaint = true;
+        }
+    };
+
+    updateVal (inLevelDb, audioProcessor.getInPeakDb());
+    updateVal (outLevelDb, audioProcessor.getOutPeakDb());
+    updateVal (grDb, audioProcessor.getGainReductionDb());
+    updateVal (plosiveGrDb, audioProcessor.getPlosiveGrDb());
+    updateVal (breathGrDb, audioProcessor.getBreathGrDb());
     for (int b = 0; b < 3; ++b)
-        resGrDb[static_cast<size_t> (b)] = audioProcessor.getResonanceGrDb (b);
-    levelerGainDb = audioProcessor.getLevelerGainDb();
+        updateVal (resGrDb[static_cast<size_t> (b)], audioProcessor.getResonanceGrDb (b));
+    updateVal (levelerGainDb, audioProcessor.getLevelerGainDb());
 
     const int saved = audioProcessor.getSavedPresetIndex();
     const int wantedId = saved >= 0 ? saved + 1 : 8;
@@ -377,14 +471,23 @@ void SDVoiceAudioProcessorEditor::timerCallback()
         presetBox.setSelectedId (wantedId, juce::dontSendNotification);
 
     const int active = audioProcessor.getAbActiveSlot();
-    abAButton.setToggleState (active == 0, juce::dontSendNotification);
-    abBButton.setToggleState (active == 1, juce::dontSendNotification);
-    abCopyButton.setButtonText (active == 0 ? "Copy A>B" : "Copy B>A");
+    if (abAButton.getToggleState() != (active == 0))
+        abAButton.setToggleState (active == 0, juce::dontSendNotification);
+    if (abBButton.getToggleState() != (active == 1))
+        abBButton.setToggleState (active == 1, juce::dontSendNotification);
+    const juce::String wantedCopy = active == 0 ? "Copy A>B" : "Copy B>A";
+    if (abCopyButton.getButtonText() != wantedCopy)
+        abCopyButton.setButtonText (wantedCopy);
 
     const bool pdc = audioProcessor.getLatencySamples() > 0;
-    pdcBadge.setVisible (pdc);
-    updateModuleStates();
-    repaint();
+    if (pdcBadge.isVisible() != pdc)
+        pdcBadge.setVisible (pdc);
+
+    if (updateModuleStates())
+        needsRepaint = true;
+
+    if (needsRepaint)
+        repaint();
 }
 
 void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
@@ -405,7 +508,7 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
     g.drawText ("SD-Voice", 10.0f * sc, 10.0f * sc, sidebarW - 20.0f * sc, 34.0f * sc,
                 juce::Justification::centredLeft, true);
     g.setFont (juce::FontOptions (guardedFontSize (12.0f, sc)));
-    g.drawText ("v0.1.0  stage 2c", 10.0f * sc, 44.0f * sc, sidebarW - 20.0f * sc, 18.0f * sc,
+    g.drawText ("v0.1.0", 10.0f * sc, 44.0f * sc, sidebarW - 20.0f * sc, 18.0f * sc,
                 juce::Justification::centredLeft, true);
     g.drawText ("SD-Audio", 10.0f * sc, 62.0f * sc, sidebarW - 20.0f * sc, 18.0f * sc,
                 juce::Justification::centredLeft, true);
@@ -429,26 +532,22 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
     };
     meterBar (100.0f * sc, "IN", inLevelDb, -40.0f, 0.0f);
     meterBar (140.0f * sc, "OUT", outLevelDb, -40.0f, 0.0f);
-    meterBar (180.0f * sc, "DE-ESS GR", -grDb, -12.0f, 0.0f);
-    meterBar (220.0f * sc, "RES LOW GR", -resGrDb[0], -12.0f, 0.0f);
-    meterBar (260.0f * sc, "RES MID GR", -resGrDb[1], -12.0f, 0.0f);
-    meterBar (300.0f * sc, "RES HIGH GR", -resGrDb[2], -12.0f, 0.0f);
-    meterBar (340.0f * sc, "PLOSIVE GR", -plosiveGrDb, -12.0f, 0.0f);
-    meterBar (380.0f * sc, "BREATH GR", -breathGrDb, -12.0f, 0.0f);
+    // GR meters fill left-to-right as attenuation increases (0 dB = empty, 12 dB GR = full).
+    meterBar (180.0f * sc, "DE-ESS GR", grDb, 0.0f, 12.0f);
+    meterBar (220.0f * sc, "RES LOW GR", resGrDb[0], 0.0f, 12.0f);
+    meterBar (260.0f * sc, "RES MID GR", resGrDb[1], 0.0f, 12.0f);
+    meterBar (300.0f * sc, "RES HIGH GR", resGrDb[2], 0.0f, 12.0f);
+    meterBar (340.0f * sc, "PLOSIVE GR", plosiveGrDb, 0.0f, 12.0f);
+    meterBar (380.0f * sc, "BREATH GR", breathGrDb, 0.0f, 12.0f);
 
     // Honeycomb decoration in the sidebar's free space
-    // (SDCommonUI standard cells: white / pale-orange fills).
+    // (cached in resized() so 30 Hz repaints skip path rebuild).
+    if (! rosetteFillPath.isEmpty())
     {
-        const float cx = sidebarW * 0.5f;
-        const float cy = 490.0f * sc;
-        const float r = 13.0f * sc;
-        const float gap = 2.0f * sc;
-        juce::Path fillPath, strokePath;
-        sd::ui::addRosette7 (fillPath, strokePath, cx, cy, r, gap);
         g.setColour (p.textInverted);
-        g.fillPath (fillPath);
+        g.fillPath (rosetteFillPath);
         g.setColour (p.mainAccent);
-        g.strokePath (strokePath, sd::ui::decorStroke (sd::ui::strokeWidth (sd::ui::kLineSub, sc)));
+        g.strokePath (rosetteStrokePath, sd::ui::decorStroke (rosetteStrokeW));
     }
 
     // Section headers.
@@ -483,13 +582,13 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
         g.fillRect (mx - 2.0f * sc, centreY - 0.75f * sc, mw + 4.0f * sc, 1.5f * sc);
         g.setFont (juce::FontOptions (guardedFontSize (10.5f, sc)));
         g.setColour (dimToneLevel ? p.textDisabled : p.textMain);
-        g.drawText ("+6", mx - 6.0f * sc, my - 12.0f * sc, mw + 12.0f * sc, 11.0f * sc,
+        g.drawText ("+6", mx - 10.0f * sc, my - 13.0f * sc, mw + 20.0f * sc, 12.0f * sc,
                     juce::Justification::centred, true);
-        g.drawText ("-6", mx - 6.0f * sc, my + mh + 1.0f * sc, mw + 12.0f * sc, 11.0f * sc,
+        g.drawText ("-6", mx - 10.0f * sc, my + mh + 1.0f * sc, mw + 20.0f * sc, 12.0f * sc,
                     juce::Justification::centred, true);
         const float shown = sd::ui::zeroRounded (levelerGainDb);
         g.drawText (juce::String::formatted ("%+.1f", shown),
-                    mx - 10.0f * sc, my + mh + 12.0f * sc, mw + 20.0f * sc, 11.0f * sc,
+                    mx - 12.0f * sc, my + mh + 13.0f * sc, mw + 24.0f * sc, 12.0f * sc,
                     juce::Justification::centred, true);
     }
 
@@ -499,27 +598,31 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
     auto label = [&] (juce::Component& c, const juce::String& t)
     {
         g.setColour (c.isEnabled() ? p.textMain : p.textDisabled);
-        g.drawText (t, c.getX() - 8, c.getY() + c.getHeight() - 2,
-                    c.getWidth() + 16, 12, juce::Justification::centred, true);
+        g.drawText (t, static_cast<int> (c.getX() - 6.0f * sc),
+                    static_cast<int> (c.getY() + c.getHeight() - 1.0f * sc),
+                    static_cast<int> (c.getWidth() + 12.0f * sc),
+                    static_cast<int> (14.0f * sc),
+                    juce::Justification::centred, true);
     };
     label (inputGainKnob, "Input Gain");
-    label (monoLowFreqKnob, "Mono Low Freq");
+    label (monoLowFreqKnob, "Mono Freq");
     label (plosiveAmountKnob, "Amount");
     label (breathAmountKnob, "Amount");
     label (deesserFreqKnob, "Freq");
-    label (deesserSensitivityKnob, "Sensitivity");
-    label (deesserMaxReductionKnob, "Max Reduction");
+    label (deesserSensitivityKnob, "Sens.");
+    label (deesserMaxReductionKnob, "Max Red.");
     label (deesserReleaseKnob, "Release");
     label (resLowKnob, "Low");
     label (resMidKnob, "Mid");
     label (resHighKnob, "High");
+    label (resSharpnessKnob, "Sharp");
     label (resThresholdKnob, "Threshold");
-    label (resMaxReductionKnob, "Max Reduction");
+    label (resMaxReductionKnob, "Max Red.");
     label (resReleaseKnob, "Release");
     label (presenceFreqKnob, "Freq");
     label (presenceGainKnob, "Gain");
     label (levelerStrengthKnob, "Strength");
-    label (levelerMaxCorrectionKnob, "Max Correction");
+    label (levelerMaxCorrectionKnob, "Max Corr.");
     label (levelerSpillKnob, "Spill");
     label (mixKnob, "Mix");
     label (outputGainKnob, "Output Gain");
@@ -527,8 +630,16 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
 
 void SDVoiceAudioProcessorEditor::resized()
 {
-    layoutControls (std::min (static_cast<float> (getWidth()) / 720.0f,
-                              static_cast<float> (getHeight()) / 560.0f));
+    const float sc = std::min (static_cast<float> (getWidth()) / 720.0f,
+                               static_cast<float> (getHeight()) / 560.0f);
+    const float sidebarW = sd::ui::kSidebarW * sc;
+    rosetteFillPath.clear();
+    rosetteStrokePath.clear();
+    sd::ui::addRosette7 (rosetteFillPath, rosetteStrokePath,
+                         sidebarW * 0.5f, 490.0f * sc, 13.0f * sc, 2.0f * sc);
+    rosetteStrokeW = sd::ui::strokeWidth (sd::ui::kLineSub, sc);
+
+    layoutControls (sc);
 }
 
 void SDVoiceAudioProcessorEditor::layoutControls (float sc)
@@ -555,6 +666,9 @@ void SDVoiceAudioProcessorEditor::layoutControls (float sc)
 
     auto knob = [&] (juce::Slider& s, float x, float y)
     {
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false,
+                           static_cast<int> (56.0f * sc),
+                           static_cast<int> (12.0f * sc));
         s.setBounds (static_cast<int> (x), static_cast<int> (y),
                      static_cast<int> (knobSize), static_cast<int> (knobH));
     };
@@ -597,20 +711,27 @@ void SDVoiceAudioProcessorEditor::layoutControls (float sc)
                                  static_cast<int> (110.0f * sc), static_cast<int> (toggleH));
         deltaButton.setBounds (static_cast<int> (ctrlX), static_cast<int> (y + 48.0f * sc),
                                static_cast<int> (110.0f * sc), static_cast<int> (toggleH));
+        const float ctrlX2 = mainX + 380.0f * sc;
+        deesserModeBox.setBounds (static_cast<int> (ctrlX2), static_cast<int> (y),
+                                  static_cast<int> (96.0f * sc), static_cast<int> (toggleH));
+        deesserListenButton.setBounds (static_cast<int> (ctrlX2), static_cast<int> (y + 24.0f * sc),
+                                       static_cast<int> (96.0f * sc), static_cast<int> (toggleH));
     }
 
-    // RESONANCE: toggle + 6 knobs.
+    // RESONANCE: toggle + Delta + 7 knobs (Low, Mid, High, Sharp, Thr, Max, Rel).
     const float resKnobsX = mainX + 104.0f * sc;
-    const float resGap = (mainW - 104.0f * sc - 8.0f * sc - 6.0f * knobSize) / 5.0f;
+    const float resGap = (mainW - 104.0f * sc - 8.0f * sc - 7.0f * knobSize) / 6.0f;
     {
         const float y = kSectionY[3] * sc + rowY;
         toggle (resonanceButton, mainX + 8.0f * sc, y);
+        toggle (resDeltaButton, mainX + 8.0f * sc, y + 26.0f * sc);
         knob (resLowKnob, resKnobsX, y);
         knob (resMidKnob, resKnobsX + (knobSize + resGap), y);
         knob (resHighKnob, resKnobsX + 2.0f * (knobSize + resGap), y);
-        knob (resThresholdKnob, resKnobsX + 3.0f * (knobSize + resGap), y);
-        knob (resMaxReductionKnob, resKnobsX + 4.0f * (knobSize + resGap), y);
-        knob (resReleaseKnob, resKnobsX + 5.0f * (knobSize + resGap), y);
+        knob (resSharpnessKnob, resKnobsX + 3.0f * (knobSize + resGap), y);
+        knob (resThresholdKnob, resKnobsX + 4.0f * (knobSize + resGap), y);
+        knob (resMaxReductionKnob, resKnobsX + 5.0f * (knobSize + resGap), y);
+        knob (resReleaseKnob, resKnobsX + 6.0f * (knobSize + resGap), y);
     }
 
     // TONE & LEVEL: Presence toggle + 2 knobs, Leveler toggle +

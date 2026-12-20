@@ -21,19 +21,21 @@
 //     -> detector bank A (computed on the undelayed post-mono
 //        signal: broadband RMS, de-esser HF sidechain, LF / MF /
 //        voiced-band / HF-4kHz detectors for plosive and breath)
-//     -> plosive gain (low band only, via a complementary
-//        subtraction split; unity above the band)
+//     -> plosive gain (low band only, via a dynamic RBJ low-shelf
+//        at 120 Hz; identity coefficients at 0 dB GR for bit
+//        identity; unity above the band)
 //     -> breath gain (broadband gain from the online state
 //        machine; the first 50 ms of a breath segment are
 //        untreated by design, spec 5.4)
 //     -> lookahead delay line (discrete Off / 3 ms / 5 ms; the Dry
 //        tap passes through the same integer-sample delay)
-//     -> de-esser dynamic RBJ Peaking EQ (gain = -GR, Q = deesserQ)
-//     -> detector bank B (resonance: 3 bandpass detectors at
-//        350 Hz / 1.8 kHz / 11 kHz plus broadband RMS, computed on
-//        the de-esser output so sibilance energy does not leak
-//        into the high band)
-//     -> 3 serial dynamic RBJ Peaking EQs (gain = -GR per band)
+//     -> de-esser dynamic RBJ Peaking or High-Shelf EQ (gain = -GR)
+//     -> detector bank B (resonance: 5 bandpass detectors at
+//        350 Hz / 800 Hz / 1.8 kHz / 4 kHz / 11 kHz plus broadband
+//        RMS, computed on the de-esser output so sibilance energy
+//        does not leak into the high band)
+//     -> 5 serial dynamic RBJ Peaking EQs (gain = -GR per band,
+//        Q = resonanceSharpness)
 //     -> presence Peaking EQ (static, Q = 1.2)
 //     -> RMS leveler (stage 7, spec 5.6: stereo-linked RMS
 //        (L^2 + R^2) / 2 measured on the presence output, one-pole
@@ -67,8 +69,8 @@
 // output at negligible cost. Input / output gains of 0 dB and
 // Mix 100% / 0% are also exact (multiplication by 1.0f). The
 // 2b stages keep the same guarantee: mono low off blends with
-// factor exactly 0, the plosive split subtracts (1-g)*LP(y)
-// with g == 1 at GR 0, and the breath gain is exactly 1.0 at
+// factor exactly 0, the plosive low-shelf runs identity
+// coefficients at GR 0, and the breath gain is exactly 1.0 at
 // GR 0 (all GR envelopes snap sub-0.0001 dB values to 0). The
 // leveler keeps it too: with Leveler Off or Strength 0% the
 // correction gain is exactly 0 dB (gain 1.0), and settled
@@ -114,12 +116,14 @@ inline int delayRingCapacityFor(double sampleRate) noexcept
 // it can be changed without touching the processing code.
 inline constexpr float kDeesserQDefault = 1.75f;
 
-// Resonance bands (spec 5.2): centre frequencies and Q. The Q of
-// 1.0 is provisional (stage-2 plan 2.2): the low (200..600 Hz) and
-// mid (1..3 kHz) bands each span a frequency ratio of 3, which
-// corresponds to Q of about 0.9..1.0; the high band uses the same
-// value. To be decided by listening (spec 10).
-inline constexpr std::array<float, 3> kResonanceCentersHz { 350.0f, 1800.0f, 11000.0f };
+// Resonance bands (spec 5.2, expanded to 5 bands for tighter
+// vocal resonance coverage without gaps in 600-1000 Hz or
+// 3-5 kHz). Band Q is user-controllable via resonanceSharpness
+// (1.0..4.0, default 1.0).
+inline constexpr size_t kResonanceBandCount = 5;
+inline constexpr std::array<float, kResonanceBandCount> kResonanceCentersHz {
+    350.0f, 800.0f, 1800.0f, 4000.0f, 11000.0f
+};
 inline constexpr float kResonanceQ = 1.0f;
 
 // Presence Q (spec 5.7).
@@ -243,16 +247,20 @@ struct VoiceSettings
     float deesserMaxReductionDb = 6.0f; // 0 .. 12 dB
     float deesserReleaseMs = 80.0f;    // 20 .. 200 ms
     int   deesserLookaheadMs = 0;      // 0, 3 or 5 (discrete)
+    int   deesserMode = 0;             // 0 = Peak (dynamic RBJ peaking), 1 = Shelf (high-shelf)
     bool  deesserDelta = false;        // Delta listen (stage-internal difference)
+    bool  deesserListen = false;       // Sidechain trigger listen (HPF output)
     float deesserQ = kDeesserQDefault; // 1.5 .. 2.0 (provisional)
-    // Dynamic resonance suppression (chain stage 5).
+    // Dynamic resonance suppression (chain stage 5, 5 bands).
     bool  resonanceOn = true;
     float resonanceLowAmount = 30.0f;  // 0 .. 100 %
     float resonanceMidAmount = 30.0f;  // 0 .. 100 %
     float resonanceHighAmount = 30.0f; // 0 .. 100 %
+    float resonanceSharpness = kResonanceQ; // 1.0 .. 4.0 (Q for detector & EQ)
     float resonanceThresholdDb = -12.0f; // -30 .. 0 dB (band/broadband ratio)
     float resonanceMaxReductionDb = 8.0f; // 0 .. 12 dB
     float resonanceReleaseMs = 150.0f;   // 30 .. 400 ms
+    bool  resonanceDelta = false;      // Resonance delta listen (de - res)
     // Presence (chain stage 6).
     bool  presenceOn = true;
     float presenceFreqHz = 3500.0f;    // 2.0 .. 5.0 kHz
@@ -275,6 +283,7 @@ public:
         sampleRate_ = std::max(8000.0, sampleRate);
         maxBlockSize_ = std::max(1, maxBlockSize);
         ringSize_ = delayRingCapacityFor(sampleRate_);
+        ringMask_ = ringSize_ - 1;
         delayL_.assign(static_cast<size_t>(ringSize_), 0.0f);
         delayR_.assign(static_cast<size_t>(ringSize_), 0.0f);
         dryL_.assign(static_cast<size_t>(ringSize_), 0.0f);
@@ -305,36 +314,44 @@ public:
 
     void setSettings(const VoiceSettings& s) noexcept
     {
+        auto clampFinite = [](float v, float lo, float hi, float def) noexcept {
+            if (!std::isfinite(v)) return def;
+            return std::clamp(v, lo, hi);
+        };
         VoiceSettings next = s;
-        next.inputGainDb = std::clamp(s.inputGainDb, -24.0f, 24.0f);
-        next.monoLowFreqHz = std::clamp(s.monoLowFreqHz, 40.0f, 200.0f);
-        next.plosiveAmount = std::clamp(s.plosiveAmount, 0.0f, 100.0f);
-        next.breathAmount = std::clamp(s.breathAmount, 0.0f, 100.0f);
-        next.deesserFreqHz = std::clamp(s.deesserFreqHz, 3000.0f, 12000.0f);
-        next.deesserSensitivity = std::clamp(s.deesserSensitivity, 0.0f, 100.0f);
-        next.deesserMaxReductionDb = std::clamp(s.deesserMaxReductionDb, 0.0f, 12.0f);
-        next.deesserReleaseMs = std::clamp(s.deesserReleaseMs, 20.0f, 200.0f);
+        next.inputGainDb = clampFinite(s.inputGainDb, -24.0f, 24.0f, 0.0f);
+        next.monoLowFreqHz = clampFinite(s.monoLowFreqHz, 40.0f, 200.0f, 120.0f);
+        next.plosiveAmount = clampFinite(s.plosiveAmount, 0.0f, 100.0f, 30.0f);
+        next.breathAmount = clampFinite(s.breathAmount, 0.0f, 100.0f, 20.0f);
+        next.deesserFreqHz = clampFinite(s.deesserFreqHz, 3000.0f, 12000.0f, 6500.0f);
+        next.deesserSensitivity = clampFinite(s.deesserSensitivity, 0.0f, 100.0f, 40.0f);
+        next.deesserMaxReductionDb = clampFinite(s.deesserMaxReductionDb, 0.0f, 12.0f, 6.0f);
+        next.deesserReleaseMs = clampFinite(s.deesserReleaseMs, 20.0f, 200.0f, 80.0f);
         next.deesserLookaheadMs = (s.deesserLookaheadMs == 3 || s.deesserLookaheadMs == 5)
             ? s.deesserLookaheadMs : 0;
-        next.deesserQ = std::clamp(s.deesserQ, 1.0f, 4.0f);
-        next.resonanceLowAmount = std::clamp(s.resonanceLowAmount, 0.0f, 100.0f);
-        next.resonanceMidAmount = std::clamp(s.resonanceMidAmount, 0.0f, 100.0f);
-        next.resonanceHighAmount = std::clamp(s.resonanceHighAmount, 0.0f, 100.0f);
-        next.resonanceThresholdDb = std::clamp(s.resonanceThresholdDb, -30.0f, 0.0f);
-        next.resonanceMaxReductionDb = std::clamp(s.resonanceMaxReductionDb, 0.0f, 12.0f);
-        next.resonanceReleaseMs = std::clamp(s.resonanceReleaseMs, 30.0f, 400.0f);
-        next.presenceFreqHz = std::clamp(s.presenceFreqHz, 2000.0f, 5000.0f);
-        next.presenceGainDb = std::clamp(s.presenceGainDb, -6.0f, 6.0f);
+        next.deesserMode = (s.deesserMode == 1) ? 1 : 0;
+        next.deesserQ = clampFinite(s.deesserQ, 1.0f, 4.0f, kDeesserQDefault);
+        next.resonanceLowAmount = clampFinite(s.resonanceLowAmount, 0.0f, 100.0f, 30.0f);
+        next.resonanceMidAmount = clampFinite(s.resonanceMidAmount, 0.0f, 100.0f, 30.0f);
+        next.resonanceHighAmount = clampFinite(s.resonanceHighAmount, 0.0f, 100.0f, 30.0f);
+        next.resonanceSharpness = clampFinite(s.resonanceSharpness, 1.0f, 4.0f, kResonanceQ);
+        next.resonanceThresholdDb = clampFinite(s.resonanceThresholdDb, -30.0f, 0.0f, -12.0f);
+        next.resonanceMaxReductionDb = clampFinite(s.resonanceMaxReductionDb, 0.0f, 12.0f, 8.0f);
+        next.resonanceReleaseMs = clampFinite(s.resonanceReleaseMs, 30.0f, 400.0f, 150.0f);
+        next.presenceFreqHz = clampFinite(s.presenceFreqHz, 2000.0f, 5000.0f, 3500.0f);
+        next.presenceGainDb = clampFinite(s.presenceGainDb, -6.0f, 6.0f, 2.0f);
         next.levelerMode = (s.levelerMode == 1) ? 1 : 0;
-        next.levelerStrength = std::clamp(s.levelerStrength, 0.0f, 100.0f);
-        next.levelerMaxCorrectionDb = std::clamp(s.levelerMaxCorrectionDb, 0.0f, 6.0f);
-        next.levelerSpillDb = std::clamp(s.levelerSpillDb, -60.0f, -18.0f);
-        next.mix = std::clamp(s.mix, 0.0f, 100.0f);
-        next.outputGainDb = std::clamp(s.outputGainDb, -24.0f, 12.0f);
+        next.levelerStrength = clampFinite(s.levelerStrength, 0.0f, 100.0f, 30.0f);
+        next.levelerMaxCorrectionDb = clampFinite(s.levelerMaxCorrectionDb, 0.0f, 6.0f, 4.0f);
+        next.levelerSpillDb = clampFinite(s.levelerSpillDb, -60.0f, -18.0f, -42.0f);
+        next.mix = clampFinite(s.mix, 0.0f, 100.0f, 100.0f);
+        next.outputGainDb = clampFinite(s.outputGainDb, -24.0f, 12.0f, 0.0f);
 
         const bool freqDirty = !coeffsValid_
             || next.deesserFreqHz != settings_.deesserFreqHz
             || next.deesserQ != settings_.deesserQ;
+        const bool resQDirty = !coeffsValid_
+            || next.resonanceSharpness != settings_.resonanceSharpness;
         const bool targetsDirty = !targetsValid_
             || next.inputGainDb != settings_.inputGainDb
             || next.outputGainDb != settings_.outputGainDb
@@ -365,13 +382,20 @@ public:
         settings_ = next;
         if (freqDirty)
             updateDetectionCoefficients();
+        if (resQDirty)
+            updateResonanceDetectionCoefficients();
         if (targetsDirty)
             recomputeTargets();
         if (delayDirty)
         {
             // A lookahead change moves the latency: crossfade the
             // delay tap over 5 ms (spec 5.3) instead of stepping it.
-            prevDelay_ = currentDelay_;
+            // If a previous crossfade is still in progress, anchor
+            // from its dominant tap instead of reverting to an older
+            // currentDelay_.
+            prevDelay_ = delayFading_
+                ? ((delayFadePos_ >= 0.5f) ? targetDelay_ : prevDelay_)
+                : currentDelay_;
             targetDelay_ = std::min(
                 lookaheadSamplesFor(sampleRate_, settings_.deesserLookaheadMs),
                 std::max(0, ringSize_ - 1));
@@ -385,6 +409,7 @@ public:
     void reset() noexcept
     {
         for (auto& b : monoHp_) b.reset();
+        for (auto& b : plosiveShelf_) b.reset();
         for (auto& ch : lfLp_)
             for (auto& b : ch) b.reset();
         for (auto& b : lfHp20_) b.reset();
@@ -410,6 +435,7 @@ public:
         breathState_ = BreathState::Idle;
         breathCandSamples_ = 0;
         breathAttenSamples_ = 0;
+        breathDropSamples_ = 0;
         voicedPeakDb_ = 0.0f; // full-scale reference until voiced material is seen
         for (auto& b : hp_) b.reset();
         for (auto& b : peak_) b.reset();
@@ -429,9 +455,9 @@ public:
         grDb_ = 0.0f;
         smoothedGrDb_ = 0.0f;
         resBbSq_ = 0.0f;
-        resBandSq_ = { 0.0f, 0.0f, 0.0f };
-        resGrDb_ = { 0.0f, 0.0f, 0.0f };
-        resSmoothedGrDb_ = { 0.0f, 0.0f, 0.0f };
+        resBandSq_.fill(0.0f);
+        resGrDb_.fill(0.0f);
+        resSmoothedGrDb_.fill(0.0f);
         presCoeffsValid_ = false;
         writePos_ = 0;
         currentDelay_ = std::min(
@@ -465,7 +491,7 @@ public:
     {
         if (left == nullptr || right == nullptr || numSamples <= 0)
             return;
-        if (delayL_.empty() || numSamples > maxBlockSize_)
+        if (delayL_.empty())
             return;
 
         primeSmoothers();
@@ -497,7 +523,7 @@ public:
             delayR_[static_cast<size_t>(writePos_)] = yR;
             dryL_[static_cast<size_t>(writePos_)] = inL;
             dryR_[static_cast<size_t>(writePos_)] = inR;
-            writePos_ = (writePos_ + 1) % ringSize_;
+            writePos_ = (writePos_ + 1) & ringMask_;
         }
     }
 
@@ -509,8 +535,6 @@ public:
             return;
         if (delayL_.empty())
             return; // prepare() not called yet; never touch the rings
-        if (numSamples > maxBlockSize_)
-            return; // caller prepared for a smaller block; never overrun
 
         primeSmoothers();
 
@@ -571,10 +595,10 @@ public:
             // plosive cutoff (also the plosive reduction band),
             // plus a 20 Hz high-pass for the detection signal so
             // DC and sub-sonic rumble do not count as LF energy.
-            const float lfRawL = lfLp_[0][1].process(lfLp_[0][0].process(yL));
-            const float lfRawR = lfLp_[1][1].process(lfLp_[1][0].process(yR));
-            const float lfDetL = lfHp20_[0].process(lfRawL);
-            const float lfDetR = lfHp20_[1].process(lfRawR);
+            const float lfRawL = static_cast<float>(lfLp_[0][1].process(lfLp_[0][0].process(static_cast<double>(yL))));
+            const float lfRawR = static_cast<float>(lfLp_[1][1].process(lfLp_[1][0].process(static_cast<double>(yR))));
+            const float lfDetL = static_cast<float>(lfHp20_[0].process(static_cast<double>(lfRawL)));
+            const float lfDetR = static_cast<float>(lfHp20_[1].process(static_cast<double>(lfRawR)));
             const float lfInstant = 0.5f * (lfDetL * lfDetL + lfDetR * lfDetR);
             lfSq_ += (lfInstant - lfSq_) * rmsAlpha_;
             lfSlowSq_ += (lfInstant - lfSlowSq_) * lfSlowAlpha_;
@@ -587,8 +611,8 @@ public:
             const float mfR = mfBp_[1][1].process(mfBp_[1][0].process(yR));
             mfSq_ += (0.5f * (mfL * mfL + mfR * mfR) - mfSq_) * rmsAlpha_;
 
-            const float vL = voicedBp_[0][1].process(voicedBp_[0][0].process(yL));
-            const float vR = voicedBp_[1][1].process(voicedBp_[1][0].process(yR));
+            const float vL = static_cast<float>(voicedBp_[0][1].process(voicedBp_[0][0].process(static_cast<double>(yL))));
+            const float vR = static_cast<float>(voicedBp_[1][1].process(voicedBp_[1][0].process(static_cast<double>(yR))));
             voicedSq_ += (0.5f * (vL * vL + vR * vR) - voicedSq_) * rmsAlpha_;
 
             const float h4L = hf4Hp_[0].process(yL);
@@ -606,29 +630,21 @@ public:
             // vowel onset satisfies all three conditions for
             // only 0.77 ms, while a burst sustains them.
             float plosiveTarget = 0.0f;
-            if (settings_.plosiveOn && plosiveCapDb_ > 0.0f && lfSq_ > 1e-12f)
+            if (settings_.plosiveOn && plosiveCapDb_ > 0.0f && lfSq_ >= kGateMinPower)
             {
-                const float lfDb = 10.0f * std::log10(lfSq_);
-                if (lfDb >= -60.0f)
+                // Compare in the power domain to avoid 5 log10() calls per sample.
+                const bool ratioOk = lfSq_ >= mfSq_ * kPlosiveRatioPow;
+                const bool crestOk = (lfPeak_ * lfPeak_) >= lfCrestSq_ * kPlosiveCrestPow;
+                const bool riseOk = lfSq_ >= lfSlowSq_ * kPlosiveRisePow;
+                if (ratioOk && crestOk && riseOk)
                 {
-                    const float ratioDb = lfDb - 10.0f * std::log10(std::max(mfSq_, 1e-20f));
-                    const float crestDb = 20.0f * std::log10(std::max(lfPeak_, 1e-12f))
-                        - 10.0f * std::log10(std::max(lfCrestSq_, 1e-20f));
-                    const float riseDb = lfDb - 10.0f * std::log10(std::max(lfSlowSq_, 1e-20f));
-                    if (ratioDb >= kPlosiveRatioThresholdDb
-                        && crestDb >= kPlosiveCrestThresholdDb
-                        && riseDb >= kPlosiveRiseThresholdDb)
-                    {
-                        if (plosiveConfirm_ < plosiveConfirmSamples_)
-                            ++plosiveConfirm_;
-                    }
-                    else
-                        plosiveConfirm_ = 0;
-                    if (plosiveConfirm_ >= plosiveConfirmSamples_)
-                        plosiveTarget = plosiveCapDb_;
+                    if (plosiveConfirm_ < plosiveConfirmSamples_)
+                        ++plosiveConfirm_;
                 }
                 else
                     plosiveConfirm_ = 0;
+                if (plosiveConfirm_ >= plosiveConfirmSamples_)
+                    plosiveTarget = plosiveCapDb_;
             }
             else
                 plosiveConfirm_ = 0;
@@ -639,16 +655,18 @@ public:
                 ? attackCoeff_ : plosiveReleaseCoeff_;
             plosiveGrDb_ += (plosiveTarget - plosiveGrDb_) * (1.0f - plosiveCoeff);
             if (std::abs(plosiveGrDb_) < 1e-4f) plosiveGrDb_ = 0.0f;
-            // Reduction: complementary subtraction split. The
-            // output is y - (1-g) * LP(y): gain g in the low
-            // band, unity above it (the 4th-order LP is about
-            // -105 dB at 2.5 kHz, so the mid burst band the spec
-            // keeps is untouched). At g == 1 this is y - 0,
-            // bit-exact; the LP filters run regardless so their
-            // state is warm on engagement.
-            const float plosiveGain = std::exp(-plosiveGrDb_ * kLn10Over20);
-            yL -= (1.0f - plosiveGain) * lfRawL;
-            yR -= (1.0f - plosiveGain) * lfRawR;
+            // Reduction: dynamic RBJ low-shelf at 120 Hz (slope 1.0).
+            // Unlike subtracting an uncompensated 4th-order low-pass
+            // (whose -180 deg phase shift at the cutoff boosts 120 Hz
+            // by +3.7 dB and 55 Hz by +0.3 dB), a low-shelf reliably
+            // attenuates the plosive band while keeping the mid burst
+            // band untouched. At 0 dB GR the filter runs identity
+            // coefficients so the output stays bit-identical.
+            applyLowShelfCoefficients(plosiveShelf_[0], plosiveShelf_[1],
+                                      plosiveShelfSinW_, plosiveShelfCosW_,
+                                      -plosiveGrDb_);
+            yL = static_cast<float>(plosiveShelf_[0].process(static_cast<double>(yL)));
+            yR = static_cast<float>(plosiveShelf_[1].process(static_cast<double>(yR)));
 
             // --- Breath adjustment (stage 3, spec 5.4) ---
             // Voiced-peak reference for the relative-level
@@ -660,11 +678,12 @@ public:
             // start of a stream can still be detected, and it
             // does not decay during non-voiced material, so the
             // reference stays stable across a breath segment.
-            const float bbDb = (bbSq_ > 1e-12f) ? 10.0f * std::log10(bbSq_) : -120.0f;
-            const float voicedRatioDb = 10.0f * std::log10(
-                std::max(voicedSq_, 1e-20f) / std::max(bbSq_, 1e-20f));
-            if (bbSq_ > 1e-12f && voicedRatioDb >= kBreathNonVoicedDb)
+            const bool bbAboveGate = bbSq_ >= kGateMinPower;
+            const bool isVoiced = bbAboveGate && (voicedSq_ >= bbSq_ * kBreathNonVoicedPow);
+            float bbDb = -120.0f;
+            if (isVoiced)
             {
+                bbDb = 10.0f * std::log10(bbSq_);
                 if (bbDb > voicedPeakDb_)
                     voicedPeakDb_ = bbDb;
                 else
@@ -672,24 +691,22 @@ public:
             }
 
             bool breathCandidate = false;
-            if (settings_.breathOn && bbDb >= -60.0f)
+            if (settings_.breathOn && bbAboveGate)
             {
-                const bool nonVoiced = voicedRatioDb < kBreathNonVoicedDb;
-                const bool hfOk = (hf4Sq_ / bbSq_) >= kBreathHfRatioThreshold;
-                const bool relOk = bbDb < voicedPeakDb_ - kBreathRelLevelDb;
-                // Gentle rise, judged as an envelope crest: fast
-                // (5 ms) broadband power against slow (100 ms)
-                // power. A sample-peak crest cannot be used
-                // here: breath is noise-like and its peak/RMS
-                // crest is inherently about 12 dB, which would
-                // reject breath itself. The envelope ratio stays
-                // near 0 dB for a gently rising breath and
-                // spikes for an abrupt consonant attack.
-                const float riseDb = 10.0f * std::log10(
-                    std::max(bbSq_, 1e-20f) / std::max(bbSlowSq_, 1e-20f));
-                const bool riseOk = riseDb < kBreathRiseThresholdDb
-                    && riseDb > kBreathFallThresholdDb;
-                breathCandidate = nonVoiced && hfOk && relOk && riseOk;
+                const bool nonVoiced = !isVoiced;
+                if (nonVoiced)
+                {
+                    const bool hfOk = (hf4Sq_ >= bbSq_ * kBreathHfRatioThreshold);
+                    // Envelope crest in the power domain (avoids log10 per sample).
+                    const bool riseOk = (bbSq_ < bbSlowSq_ * kBreathRisePow)
+                        && (bbSq_ > bbSlowSq_ * kBreathFallPow);
+                    if (hfOk && riseOk)
+                    {
+                        bbDb = 10.0f * std::log10(bbSq_);
+                        const bool relOk = bbDb < voicedPeakDb_ - kBreathRelLevelDb;
+                        breathCandidate = relOk;
+                    }
+                }
             }
 
             // Online state machine (spec 5.4): attenuation
@@ -698,7 +715,9 @@ public:
             // untreated; the de-esser lookahead delay line is
             // not shared with breath detection), and
             // auto-recovers after 500 ms of continuous candidate
-            // state so whisper is not held down.
+            // state so whisper is not held down. A short dropout
+            // hold (~15 ms) avoids single-sample flicker causing
+            // premature reset or whisper pumping.
             switch (breathState_)
             {
                 case BreathState::Idle:
@@ -706,6 +725,7 @@ public:
                     {
                         breathState_ = BreathState::Candidate;
                         breathCandSamples_ = 0;
+                        breathDropSamples_ = 0;
                     }
                     break;
                 case BreathState::Candidate:
@@ -715,17 +735,36 @@ public:
                     {
                         breathState_ = BreathState::Attenuating;
                         breathAttenSamples_ = 0;
+                        breathDropSamples_ = 0;
                     }
                     break;
                 case BreathState::Attenuating:
                     if (!breathCandidate)
-                        breathState_ = BreathState::Idle;
-                    else if (++breathAttenSamples_ >= breathMaxSamples_)
-                        breathState_ = BreathState::Recovered;
+                    {
+                        if (++breathDropSamples_ >= breathDropThresholdSamples_)
+                        {
+                            breathState_ = BreathState::Idle;
+                            breathDropSamples_ = 0;
+                        }
+                    }
+                    else
+                    {
+                        breathDropSamples_ = 0;
+                        if (++breathAttenSamples_ >= breathMaxSamples_)
+                            breathState_ = BreathState::Recovered;
+                    }
                     break;
                 case BreathState::Recovered:
                     if (!breathCandidate)
-                        breathState_ = BreathState::Idle;
+                    {
+                        if (++breathDropSamples_ >= breathDropThresholdSamples_)
+                        {
+                            breathState_ = BreathState::Idle;
+                            breathDropSamples_ = 0;
+                        }
+                    }
+                    else
+                        breathDropSamples_ = 0;
                     break;
             }
             const float breathTarget = (breathState_ == BreathState::Attenuating)
@@ -741,15 +780,15 @@ public:
             // --- De-esser detection (bank A values) ---
 
             float grTarget = 0.0f;
-            if (settings_.deesserOn && bbSq_ > 1e-12f)
+            if (settings_.deesserOn && bbSq_ >= kGateMinPower)
             {
                 // Lower gate: below -60 dBFS broadband RMS the
                 // detector stops, so hiss on the noise floor cannot
-                // trigger it (spec 5.3).
-                const float bbLevelDb = 10.0f * std::log10(bbSq_);
-                if (bbLevelDb >= -60.0f)
+                // trigger it (spec 5.3). Pre-check in power domain
+                // to skip log10() on sub-threshold frames.
+                if (hfSq_ > bbSq_ * thresholdPow_)
                 {
-                    const float ratioDb = 10.0f * std::log10(hfSq_ / bbSq_);
+                    const float ratioDb = 10.0f * std::log10(std::max(hfSq_, 1e-20f) / bbSq_);
                     const float excess = ratioDb - thresholdDb_;
                     if (excess > 0.0f)
                         grTarget = std::min(excess, settings_.deesserMaxReductionDb);
@@ -801,7 +840,7 @@ public:
                     delayFading_ = false;
                 }
             }
-            writePos_ = (writePos_ + 1) % ringSize_;
+            writePos_ = (writePos_ + 1) & ringMask_;
 
             // --- De-esser dynamic RBJ Peaking EQ (attenuation) ---
             // Coefficients follow the GR every sample (one shared
@@ -813,26 +852,29 @@ public:
             // matters: a change-threshold cache would freeze the
             // coefficients at the last significant GR value and
             // leave a microscopic gain in the settled tail.
-            const float gainDb = settings_.deesserOn ? -grDb_ : 0.0f;
-            applyPeakCoefficients(peak_[0], peak_[1], peakSinW_, peakCosW_,
-                                  settings_.deesserQ, gainDb);
+            // Apply smoothed GR directly so toggling de-esser off
+            // ramps smoothly to 0 dB via grTarget = 0 instead of
+            // flushing filter state abruptly (click-free).
+            const float gainDb = -grDb_;
+            if (settings_.deesserMode == 1)
+                applyHighShelfCoefficients(peak_[0], peak_[1], peakSinW_, peakCosW_, gainDb);
+            else
+                applyPeakCoefficients(peak_[0], peak_[1], peakSinW_, peakCosW_,
+                                      settings_.deesserQ, gainDb);
             const float deL = peak_[0].process(xdL);
             const float deR = peak_[1].process(xdR);
 
-            // --- Detector bank B + resonance suppression ---
+            // --- Detector bank B + 5-band resonance suppression ---
             // Detection runs on the de-esser output: detecting on
             // the pre-de-esser signal would let sibilance energy
             // trigger the high band and double-process it (spec
             // 5.2). Each band's GR target is
             //   min(max(bandRatioDb - thresholdDb, 0), capDb)
-            // with capDb = MaxReduction * Amount / 100 (stage-2
-            // plan 2.1.4). The same -60 dBFS broadband gate as the
-            // de-esser stops detection on the noise floor.
+            // with capDb = MaxReduction * Amount / 100.
             const float resBbInstant = 0.5f * (deL * deL + deR * deR);
             resBbSq_ += (resBbInstant - resBbSq_) * rmsAlpha_;
-            const bool resGateOpen = settings_.resonanceOn && resBbSq_ > 1e-12f
-                && (10.0f * std::log10(resBbSq_) >= -60.0f);
-            for (size_t b = 0; b < 3; ++b)
+            const bool resGateOpen = settings_.resonanceOn && resBbSq_ >= kGateMinPower;
+            for (size_t b = 0; b < kResonanceBandCount; ++b)
             {
                 const float bpL = resBp_[b][0].process(deL);
                 const float bpR = resBp_[b][1].process(deR);
@@ -840,7 +882,7 @@ public:
                 resBandSq_[b] += (bandInstant - resBandSq_[b]) * rmsAlpha_;
 
                 float target = 0.0f;
-                if (resGateOpen && resBandSq_[b] > 1e-20f)
+                if (resGateOpen && resBandSq_[b] > resBbSq_ * resThresholdPow_)
                 {
                     const float ratioDb = std::max(
                         10.0f * std::log10(resBandSq_[b] / resBbSq_), -120.0f);
@@ -853,16 +895,17 @@ public:
                 if (std::abs(resGrDb_[b]) < 1e-4f) resGrDb_[b] = 0.0f;
             }
 
-            // 3 serial dynamic peaking filters. At 0 dB GR each
+            // 5 serial dynamic peaking filters. At 0 dB GR each
             // band runs identity coefficients, so the serial
-            // chain stays bit-identical (spec 5.2).
+            // chain stays bit-identical.
             float resL = deL;
             float resR = deR;
-            for (size_t b = 0; b < 3; ++b)
+            const float resQ = settings_.resonanceSharpness;
+            for (size_t b = 0; b < kResonanceBandCount; ++b)
             {
-                const float bandGainDb = settings_.resonanceOn ? -resGrDb_[b] : 0.0f;
+                const float bandGainDb = -resGrDb_[b];
                 applyPeakCoefficients(resPeak_[b][0], resPeak_[b][1],
-                                      resSinW_[b], resCosW_[b], kResonanceQ,
+                                      resSinW_[b], resCosW_[b], resQ,
                                       bandGainDb);
                 resL = resPeak_[b][0].process(resL);
                 resR = resPeak_[b][1].process(resR);
@@ -940,11 +983,21 @@ public:
             }
             else
             {
-                // Off / Strength 0%: strictly unity gain, and the
-                // next engagement re-initialises from 0 dB.
-                levGainDb_ = 0.0f;
-                levInitialized_ = false;
-                levInitRemaining_ = 0;
+                // Off / Strength 0%: ramp smoothly to unity gain
+                // when disengaging while active (click-free), and
+                // snap to exactly 0 dB (unity) once settled so the
+                // settled path stays bit-identical.
+                if (levGainDb_ != 0.0f)
+                {
+                    levGainDb_ += (0.0f - levGainDb_) * smoothAlpha_;
+                    if (std::abs(levGainDb_) < 1e-4f)
+                        levGainDb_ = 0.0f;
+                }
+                if (levGainDb_ == 0.0f)
+                {
+                    levInitialized_ = false;
+                    levInitRemaining_ = 0;
+                }
             }
             if (levGainDb_ != 0.0f)
             {
@@ -954,15 +1007,21 @@ public:
             }
 
             float outL, outR;
-            if (settings_.deesserDelta)
+            if (settings_.deesserListen && settings_.deesserOn)
+            {
+                // Sidechain trigger listen: monitor the de-esser
+                // HPF output directly to dial in Deesser Freq.
+                outL = hpL * smOutGain_;
+                outR = hpR * smOutGain_;
+            }
+            else if (settings_.deesserDelta)
             {
                 if (settings_.deesserOn)
                 {
                     // Delta listen: the de-esser stage-internal
-                    // removed component only (peaking input -
-                    // output). With GR = 0 dB the peaking filter
-                    // is identity, so this is exactly 0, and the
-                    // resonance / presence stages never enter it.
+                    // removed component only (filter input -
+                    // output). With GR = 0 dB the filter is
+                    // identity, so this is exactly 0.
                     outL = (xdL - deL) * smOutGain_;
                     outR = (xdR - deR) * smOutGain_;
                 }
@@ -970,6 +1029,21 @@ public:
                 {
                     // Deesser Off disables Delta: the raw input
                     // (spec 5.3).
+                    outL = ddL * smOutGain_;
+                    outR = ddR * smOutGain_;
+                }
+            }
+            else if (settings_.resonanceDelta)
+            {
+                if (settings_.resonanceOn)
+                {
+                    // Resonance Delta listen: removed resonances
+                    // only (de-esser output - resonance output).
+                    outL = (deL - resL) * smOutGain_;
+                    outR = (deR - resR) * smOutGain_;
+                }
+                else
+                {
                     outL = ddL * smOutGain_;
                     outR = ddR * smOutGain_;
                 }
@@ -997,9 +1071,21 @@ public:
     float getGainReductionDb() const noexcept { return smoothedGrDb_; }
     float getPlosiveGrDb() const noexcept { return plosiveSmoothedGrDb_; }
     float getBreathGrDb() const noexcept { return breathSmoothedGrDb_; }
+    // 3-group summary for the existing 3 sidebar meters:
+    // 0 = low (max of 350 / 800 Hz), 1 = mid (1.8 kHz),
+    // 2 = high (max of 4 / 11 kHz).
     float getResonanceGrDb(int band) const noexcept
     {
-        return (band >= 0 && band < 3) ? resSmoothedGrDb_[static_cast<size_t> (band)] : 0.0f;
+        if (band == 0) return std::max(resSmoothedGrDb_[0], resSmoothedGrDb_[1]);
+        if (band == 1) return resSmoothedGrDb_[2];
+        if (band == 2) return std::max(resSmoothedGrDb_[3], resSmoothedGrDb_[4]);
+        return 0.0f;
+    }
+    // Individual band GR for all 5 bands (0..4).
+    float getResonanceBandGrDb(int band) const noexcept
+    {
+        return (band >= 0 && band < static_cast<int>(kResonanceBandCount))
+            ? resSmoothedGrDb_[static_cast<size_t>(band)] : 0.0f;
     }
     // Leveler correction gain in dB (bipolar, -6..+6 display range).
     float getLevelerGainDb() const noexcept { return levSmoothedGainDb_; }
@@ -1015,8 +1101,16 @@ public:
 private:
     // ln(10)/20: gain = exp(-GR * kLn10Over20) == 10^(-GR/20).
     static constexpr float kLn10Over20 = 0.1151292546497023f;
+    // Power-domain constants matching the dB thresholds (avoids per-sample log10).
+    static constexpr float kGateMinPower = 1e-6f;            // -60 dBFS
+    static constexpr float kPlosiveRatioPow = 15.8489319f;   // 10^(12 / 10)
+    static constexpr float kPlosiveCrestPow = 6.3095734f;    // 10^(8 / 10)
+    static constexpr float kPlosiveRisePow = 1.9952623f;     // 10^(3 / 10)
+    static constexpr float kBreathNonVoicedPow = 0.1f;       // 10^(-10 / 10)
+    static constexpr float kBreathRisePow = 3.1622777f;      // 10^(5 / 10)
+    static constexpr float kBreathFallPow = 0.5011872f;      // 10^(-3 / 10)
 
-    // Direct-form-II transposed biquad.
+    // Direct-form-II transposed biquad (float).
     struct Biquad
     {
         float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
@@ -1040,6 +1134,32 @@ private:
         }
     };
 
+    // Double-precision biquad for low-frequency filters (20..120 Hz,
+    // mono low at 40 Hz) so coefficient quantization stays negligible
+    // even at 192 kHz.
+    struct BiquadD
+    {
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+        double z1 = 0.0, z2 = 0.0;
+
+        void reset() noexcept { z1 = z2 = 0.0; }
+
+        void setIdentity() noexcept
+        {
+            b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0;
+        }
+
+        double process(double x) noexcept
+        {
+            const double y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            if (std::abs(z1) < 1e-18) z1 = 0.0;
+            if (std::abs(z2) < 1e-18) z2 = 0.0;
+            return y;
+        }
+    };
+
     static float onePoleCoeff(double tauSeconds, double sampleRate) noexcept
     {
         return static_cast<float>(std::exp(-1.0 / (sampleRate * std::max(0.0001, tauSeconds))));
@@ -1053,7 +1173,7 @@ private:
 
     float readTap(const std::vector<float>& ring, int delay) const noexcept
     {
-        const int idx = (writePos_ - delay + ringSize_ * 2) % ringSize_;
+        const int idx = (writePos_ - delay) & ringMask_;
         return ring[static_cast<size_t>(idx)];
     }
 
@@ -1120,9 +1240,9 @@ private:
     // stereo material by the inter-channel phase difference.
     void processMonoLow(float xL, float xR, float& yL, float& yR) noexcept
     {
-        const float mid = 0.5f * (xL + xR);
-        const float side = 0.5f * (xL - xR);
-        const float sideHp = monoHp_[1].process(monoHp_[0].process(side));
+        const double mid = 0.5 * (static_cast<double>(xL) + static_cast<double>(xR));
+        const double side = 0.5 * (static_cast<double>(xL) - static_cast<double>(xR));
+        const double sideHp = monoHp_[1].process(monoHp_[0].process(side));
         if (smMonoMix_ <= 0.0f)
         {
             yL = xL;
@@ -1130,16 +1250,71 @@ private:
             return;
         }
         const float m = smMonoMix_;
-        yL = xL * (1.0f - m) + (mid + sideHp) * m;
-        yR = xR * (1.0f - m) + (mid - sideHp) * m;
+        yL = xL * (1.0f - m) + static_cast<float>(mid + sideHp) * m;
+        yR = xR * (1.0f - m) + static_cast<float>(mid - sideHp) * m;
+    }
+
+    static void setLowpassD(BiquadD& b, double freq, double sr, double q) noexcept
+    {
+        const double w0 = safeW0(static_cast<float>(freq), sr);
+        const double alpha = std::sin(w0) / (2.0 * q);
+        const double cosw = std::cos(w0);
+        const double a0 = 1.0 + alpha;
+        b.b0 = (1.0 - cosw) / 2.0 / a0;
+        b.b1 = (1.0 - cosw) / a0;
+        b.b2 = b.b0;
+        b.a1 = -2.0 * cosw / a0;
+        b.a2 = (1.0 - alpha) / a0;
+    }
+
+    static void setHighpassD(BiquadD& b, double freq, double sr, double q) noexcept
+    {
+        const double w0 = safeW0(static_cast<float>(freq), sr);
+        const double alpha = std::sin(w0) / (2.0 * q);
+        const double cosw = std::cos(w0);
+        const double a0 = 1.0 + alpha;
+        b.b0 = (1.0 + cosw) / 2.0 / a0;
+        b.b1 = -(1.0 + cosw) / a0;
+        b.b2 = b.b0;
+        b.a1 = -2.0 * cosw / a0;
+        b.a2 = (1.0 - alpha) / a0;
+    }
+
+    // RBJ low-shelf coefficients (slope S = 1.0) in double precision.
+    // Identity at 0 dB for bit-exact bypass.
+    static void applyLowShelfCoefficients(BiquadD& bl, BiquadD& br,
+                                          double sinW, double cosW,
+                                          float gainDb) noexcept
+    {
+        if (std::abs(gainDb) < 1e-5f)
+        {
+            bl.setIdentity();
+            br.setIdentity();
+            return;
+        }
+        const double A = std::exp(static_cast<double>(gainDb) * (2.302585092994046 / 40.0));
+        const double alpha = sinW * 0.7071067811865476; // S = 1.0 -> sin(w0) / sqrt(2)
+        const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+        const double ap1 = A + 1.0;
+        const double am1 = A - 1.0;
+        const double a0 = ap1 + am1 * cosW + twoSqrtAAlpha;
+        const double b0 = A * (ap1 - am1 * cosW + twoSqrtAAlpha) / a0;
+        const double b1 = 2.0 * A * (am1 - ap1 * cosW) / a0;
+        const double b2 = A * (ap1 - am1 * cosW - twoSqrtAAlpha) / a0;
+        const double a1 = -2.0 * (am1 + ap1 * cosW) / a0;
+        const double a2 = (ap1 + am1 * cosW - twoSqrtAAlpha) / a0;
+        for (auto* b : { &bl, &br })
+        {
+            b->b0 = b0; b->b1 = b1; b->b2 = b2; b->a1 = a1; b->a2 = a2;
+        }
     }
 
     void updateMonoCoefficients() noexcept
     {
         if (monoCoeffsValid_ && std::abs(smMonoFreq_ - lastMonoFreq_) <= 0.01f)
             return;
-        setHighpass(monoHp_[0], static_cast<double>(smMonoFreq_), sampleRate_, 0.7071067811865476);
-        setHighpass(monoHp_[1], static_cast<double>(smMonoFreq_), sampleRate_, 0.7071067811865476);
+        setHighpassD(monoHp_[0], static_cast<double>(smMonoFreq_), sampleRate_, 0.7071067811865476);
+        setHighpassD(monoHp_[1], static_cast<double>(smMonoFreq_), sampleRate_, 0.7071067811865476);
         lastMonoFreq_ = smMonoFreq_;
         monoCoeffsValid_ = true;
     }
@@ -1176,20 +1351,23 @@ private:
     {
         const double sr = sampleRate_;
         const double bwQ = 0.7071067811865476;
+        const double plosiveW0 = safeW0(kPlosiveCutoffHz, sr);
+        plosiveShelfSinW_ = std::sin(plosiveW0);
+        plosiveShelfCosW_ = std::cos(plosiveW0);
         for (size_t ch = 0; ch < 2; ++ch)
         {
             // LF: 4th-order Butterworth low-pass at the plosive
             // cutoff (section Qs of the 4th-order Butterworth),
             // then a 20 Hz high-pass for the detection signal.
-            setLowpass(lfLp_[ch][0], static_cast<double>(kPlosiveCutoffHz), sr, 0.541196100146447);
-            setLowpass(lfLp_[ch][1], static_cast<double>(kPlosiveCutoffHz), sr, 1.306562964876376);
-            setHighpass(lfHp20_[ch], 20.0, sr, bwQ);
+            setLowpassD(lfLp_[ch][0], static_cast<double>(kPlosiveCutoffHz), sr, 0.541196100146447);
+            setLowpassD(lfLp_[ch][1], static_cast<double>(kPlosiveCutoffHz), sr, 1.306562964876376);
+            setHighpassD(lfHp20_[ch], 20.0, sr, bwQ);
             // MF: 300 Hz..3 kHz (stage-2 plan 2.1.5).
             setHighpass(mfBp_[ch][0], 300.0, sr, bwQ);
             setLowpass(mfBp_[ch][1], 3000.0, sr, bwQ);
             // Voiced band: 150..1000 Hz (spec 5.4).
-            setHighpass(voicedBp_[ch][0], 150.0, sr, bwQ);
-            setLowpass(voicedBp_[ch][1], 1000.0, sr, bwQ);
+            setHighpassD(voicedBp_[ch][0], 150.0, sr, bwQ);
+            setLowpassD(voicedBp_[ch][1], 1000.0, sr, bwQ);
             // HF: 4 kHz high-pass (spec 5.4).
             setHighpass(hf4Hp_[ch], 4000.0, sr, bwQ);
         }
@@ -1217,6 +1395,7 @@ private:
         breathReleaseCoeff_ = onePoleCoeff(0.100, sr);
         breathCandThresholdSamples_ = std::max(1, static_cast<int>(std::llround(sr * 0.050)));
         breathMaxSamples_ = std::max(1, static_cast<int>(std::llround(sr * 0.500)));
+        breathDropThresholdSamples_ = std::max(1, static_cast<int>(std::llround(sr * 0.015)));
         updateLevelerCoefficients();
         updateDetectionCoefficients();
         updateResonanceDetectionCoefficients();
@@ -1252,14 +1431,15 @@ private:
     }
 
     // Resonance detection bandpasses (RBJ constant-0dB-peak-gain)
-    // at the fixed band centres. Sidechain only.
+    // at the 5 fixed band centres using resonanceSharpness as Q.
     void updateResonanceDetectionCoefficients() noexcept
     {
         const double sr = sampleRate_;
-        for (size_t b = 0; b < 3; ++b)
+        const double q = static_cast<double>(settings_.resonanceSharpness);
+        for (size_t b = 0; b < kResonanceBandCount; ++b)
         {
             const double w0 = safeW0(kResonanceCentersHz[b], sr);
-            const double alpha = std::sin(w0) / (2.0 * static_cast<double>(kResonanceQ));
+            const double alpha = std::sin(w0) / (2.0 * q);
             const double cosw = std::cos(w0);
             const double a0 = 1.0 + alpha;
             const float b0 = static_cast<float>(alpha / a0);
@@ -1272,6 +1452,35 @@ private:
             }
             resSinW_[b] = std::sin(w0);
             resCosW_[b] = std::cos(w0);
+        }
+    }
+
+    // RBJ high-shelf coefficients (slope S = 1.0) for Shelf de-esser mode.
+    // Identity at 0 dB for bit-exact bypass.
+    static void applyHighShelfCoefficients(Biquad& bl, Biquad& br,
+                                           double sinW, double cosW,
+                                           float gainDb) noexcept
+    {
+        if (std::abs(gainDb) < 1e-5f)
+        {
+            bl.setIdentity();
+            br.setIdentity();
+            return;
+        }
+        const double A = std::exp(static_cast<double>(gainDb) * (2.302585092994046 / 40.0));
+        const double alpha = sinW * 0.7071067811865476;
+        const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+        const double ap1 = A + 1.0;
+        const double am1 = A - 1.0;
+        const double a0 = ap1 - am1 * cosW + twoSqrtAAlpha;
+        const float b0 = static_cast<float>(A * (ap1 + am1 * cosW + twoSqrtAAlpha) / a0);
+        const float b1 = static_cast<float>(-2.0 * A * (am1 + ap1 * cosW) / a0);
+        const float b2 = static_cast<float>(A * (ap1 + am1 * cosW - twoSqrtAAlpha) / a0);
+        const float a1 = static_cast<float>(2.0 * (am1 - ap1 * cosW) / a0);
+        const float a2 = static_cast<float>((ap1 - am1 * cosW - twoSqrtAAlpha) / a0);
+        for (auto* b : { &bl, &br })
+        {
+            b->b0 = b0; b->b1 = b1; b->b2 = b2; b->a1 = a1; b->a2 = a2;
         }
     }
 
@@ -1348,12 +1557,26 @@ private:
         tOutGain_ = std::pow(10.0f, settings_.outputGainDb / 20.0f);
         tMix_ = settings_.mix * 0.01f;
         thresholdDb_ = deesserThresholdDb(settings_.deesserSensitivity);
+        thresholdPow_ = std::pow(10.0f, thresholdDb_ / 10.0f);
         releaseCoeff_ = onePoleCoeff(settings_.deesserReleaseMs * 0.001, sampleRate_);
         resReleaseCoeff_ = onePoleCoeff(settings_.resonanceReleaseMs * 0.001, sampleRate_);
         resThresholdDb_ = settings_.resonanceThresholdDb;
-        resCapDb_[0] = settings_.resonanceMaxReductionDb * settings_.resonanceLowAmount * 0.01f;
-        resCapDb_[1] = settings_.resonanceMaxReductionDb * settings_.resonanceMidAmount * 0.01f;
-        resCapDb_[2] = settings_.resonanceMaxReductionDb * settings_.resonanceHighAmount * 0.01f;
+        resThresholdPow_ = std::pow(10.0f, resThresholdDb_ / 10.0f);
+        // 5-band caps derived from the 3 user amount controls so
+        // the 600-1000 Hz (800 Hz) and 3-5 kHz (4 kHz) regions are
+        // covered without breaking existing 3-amount presets. Using
+        // min() ensures the bridge bands stay off when an adjacent
+        // control is set to 0%, preventing cross-band bleed during
+        // soloed adjustments.
+        const float lowAmt = settings_.resonanceLowAmount;
+        const float midAmt = settings_.resonanceMidAmount;
+        const float highAmt = settings_.resonanceHighAmount;
+        const float maxRed = settings_.resonanceMaxReductionDb * 0.01f;
+        resCapDb_[0] = maxRed * lowAmt;
+        resCapDb_[1] = maxRed * std::min(lowAmt, midAmt);
+        resCapDb_[2] = maxRed * midAmt;
+        resCapDb_[3] = maxRed * std::min(midAmt, highAmt);
+        resCapDb_[4] = maxRed * highAmt;
         tPresGainDb_ = settings_.presenceOn ? settings_.presenceGainDb : 0.0f;
         tPresFreq_ = settings_.presenceFreqHz;
         tMonoMix_ = settings_.monoLowOn ? 1.0f : 0.0f;
@@ -1371,19 +1594,22 @@ private:
     double sampleRate_ = 44100.0;
     int maxBlockSize_ = 512;
     int ringSize_ = 512;
+    int ringMask_ = 511;
     bool coeffsValid_ = false;
     bool targetsValid_ = false;
     double peakSinW_ = 0.0;
     double peakCosW_ = 1.0;
-    std::array<double, 3> resSinW_ { 0.0, 0.0, 0.0 };
-    std::array<double, 3> resCosW_ { 1.0, 1.0, 1.0 };
+    std::array<double, kResonanceBandCount> resSinW_ { 0.0, 0.0, 0.0, 0.0, 0.0 };
+    std::array<double, kResonanceBandCount> resCosW_ { 1.0, 1.0, 1.0, 1.0, 1.0 };
 
     float tInGain_ = 1.0f;
     float tOutGain_ = 1.0f;
     float tMix_ = 1.0f;
     float thresholdDb_ = -12.0f;
+    float thresholdPow_ = 0.063095734f; // 10^(-12 / 10)
     float resThresholdDb_ = -12.0f;
-    std::array<float, 3> resCapDb_ { 0.0f, 0.0f, 0.0f };
+    float resThresholdPow_ = 0.063095734f;
+    std::array<float, kResonanceBandCount> resCapDb_ { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     float tPresGainDb_ = 0.0f;
     float tPresFreq_ = 3500.0f;
 
@@ -1414,12 +1640,12 @@ private:
     float grDb_ = 0.0f;
     float smoothedGrDb_ = 0.0f;
 
-    std::array<std::array<Biquad, 2>, 3> resBp_;   // resonance detection bandpasses
-    std::array<std::array<Biquad, 2>, 3> resPeak_; // resonance peaking EQs
+    std::array<std::array<Biquad, 2>, kResonanceBandCount> resBp_;   // resonance detection bandpasses
+    std::array<std::array<Biquad, 2>, kResonanceBandCount> resPeak_; // resonance peaking EQs
     float resBbSq_ = 0.0f;
-    std::array<float, 3> resBandSq_ { 0.0f, 0.0f, 0.0f };
-    std::array<float, 3> resGrDb_ { 0.0f, 0.0f, 0.0f };
-    std::array<float, 3> resSmoothedGrDb_ { 0.0f, 0.0f, 0.0f };
+    std::array<float, kResonanceBandCount> resBandSq_ { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, kResonanceBandCount> resGrDb_ { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, kResonanceBandCount> resSmoothedGrDb_ { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 
     std::array<Biquad, 2> presPeak_; // presence peaking EQ [L, R]
 
@@ -1437,8 +1663,8 @@ private:
     float levReleaseCoeff_ = 0.0f;
     float levTargetAlpha_ = 0.0f;
 
-    // Mono low: LR4 high-pass on the Side signal (2 sections).
-    std::array<Biquad, 2> monoHp_;
+    // Mono low: LR4 high-pass on the Side signal (2 sections, double precision).
+    std::array<BiquadD, 2> monoHp_;
     bool monoMoving_ = true;
     bool monoCoeffsValid_ = false;
     float smMonoMix_ = 0.0f;
@@ -1448,11 +1674,14 @@ private:
     float lastMonoFreq_ = 120.0f;
 
     // Detector bank A additions (plosive / breath).
-    std::array<std::array<Biquad, 2>, 2> lfLp_;     // [ch][section] LF low-pass
-    std::array<Biquad, 2> lfHp20_;                  // LF detection 20 Hz HP
-    std::array<std::array<Biquad, 2>, 2> mfBp_;     // [ch][HP300, LP3000]
-    std::array<std::array<Biquad, 2>, 2> voicedBp_; // [ch][HP150, LP1000]
-    std::array<Biquad, 2> hf4Hp_;                   // HF 4 kHz HP
+    std::array<BiquadD, 2> plosiveShelf_;            // dynamic low-shelf reduction [L, R]
+    double plosiveShelfSinW_ = 0.0;
+    double plosiveShelfCosW_ = 1.0;
+    std::array<std::array<BiquadD, 2>, 2> lfLp_;     // [ch][section] LF low-pass
+    std::array<BiquadD, 2> lfHp20_;                  // LF detection 20 Hz HP
+    std::array<std::array<Biquad, 2>, 2> mfBp_;      // [ch][HP300, LP3000]
+    std::array<std::array<BiquadD, 2>, 2> voicedBp_; // [ch][HP150, LP1000]
+    std::array<Biquad, 2> hf4Hp_;                    // HF 4 kHz HP
     float bbSlowSq_ = 0.0f;
     float lfSq_ = 0.0f;
     float lfSlowSq_ = 0.0f;
@@ -1483,8 +1712,10 @@ private:
     BreathState breathState_ = BreathState::Idle;
     int breathCandSamples_ = 0;
     int breathAttenSamples_ = 0;
+    int breathDropSamples_ = 0;
     int breathCandThresholdSamples_ = 2205;
     int breathMaxSamples_ = 22050;
+    int breathDropThresholdSamples_ = 661;
 
     std::vector<float> delayL_;
     std::vector<float> delayR_;

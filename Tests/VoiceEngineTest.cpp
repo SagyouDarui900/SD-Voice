@@ -674,6 +674,7 @@ void testResonanceBandAttenuation()
         s.resonanceLowAmount = (c.band == 0) ? 100.0f : 0.0f;
         s.resonanceMidAmount = (c.band == 1) ? 100.0f : 0.0f;
         s.resonanceHighAmount = (c.band == 2) ? 100.0f : 0.0f;
+        s.resonanceSharpness = 4.0f; // isolate the target band from adjacent interpolated bands
         e.setSettings(s);
 
         std::vector<float> l(88200), r(88200);
@@ -1376,6 +1377,48 @@ void testPlosiveBandLimit()
     std::cout << "plosiveBandLimit: 2.5kHz gain on=" << gOn << " dB, off=" << gOff
               << " dB, diff=" << std::abs(gOn - gOff) << " dB\n";
     CHECK(std::abs(gOn - gOff) < 0.5);
+}
+
+void testPlosiveLowAttenuation()
+{
+    // Verify that the low-shelf actually attenuates the 55 Hz
+    // burst energy (an uncompensated LP4 subtraction would boost
+    // 55 Hz / 120 Hz due to phase rotation). Because detection is
+    // undelayed (5 ms RMS + 2 ms confirm + 1 ms attack), the first
+    // ~7 ms of a decaying 25 ms burst carries substantial energy
+    // before full GR arrives; check both the full burst (< -1.5 dB)
+    // and the post-attack window (+15..+65 ms, < -6 dB).
+    auto runBurstRms = [](bool plosiveOn, double startSec, double durSec) {
+        sdvoice::VoiceEngine e;
+        e.prepare(kSampleRate, kBlock);
+        sdvoice::VoiceSettings s = transientOnlySettings();
+        s.plosiveOn = plosiveOn;
+        s.plosiveAmount = 100.0f;
+        s.breathOn = false;
+        e.setSettings(s);
+        std::vector<float> l(88200), r(88200);
+        fillBurstTrain(l, r, 0.2, 0.4, 0.9f, kSampleRate);
+        for (size_t off = 0; off < l.size(); off += 64)
+        {
+            const int n = static_cast<int>(
+                std::min(static_cast<size_t>(64), l.size() - off));
+            e.process(l.data() + off, r.data() + off, n);
+        }
+        const size_t from = static_cast<size_t>(startSec * kSampleRate);
+        const size_t count = static_cast<size_t>(durSec * kSampleRate);
+        return windowRms(l, from, count);
+    };
+    const double fullOff = runBurstRms(false, 1.4, 0.1);
+    const double fullOn = runBurstRms(true, 1.4, 0.1);
+    const double fullDiffDb = 20.0 * std::log10(std::max(fullOn, 1e-12) / std::max(fullOff, 1e-12));
+    const double bodyOff = runBurstRms(false, 1.415, 0.05);
+    const double bodyOn = runBurstRms(true, 1.415, 0.05);
+    const double bodyDiffDb = 20.0 * std::log10(std::max(bodyOn, 1e-12) / std::max(bodyOff, 1e-12));
+    std::cout << "plosiveLowAttenuation: full burst=" << fullDiffDb
+              << " dB (expected < -1.5), post-attack=" << bodyDiffDb
+              << " dB (expected < -6.0)\n";
+    CHECK(fullDiffDb < -1.5);
+    CHECK(bodyDiffDb < -6.0);
 }
 
 void testPlosiveBitIdentity()
@@ -2262,6 +2305,104 @@ void testLevelerLatency192kAllOn()
     CHECK(e.getLevelerGainDb() == 0.0f);
 }
 
+void testDeesserShelfAndListen()
+{
+    // Shelf mode attenuates broadband highs well above Deesser Freq (6.5 kHz).
+    {
+        sdvoice::VoiceEngine e;
+        e.prepare(kSampleRate, kBlock);
+        sdvoice::VoiceSettings s = deesserOnlySettings();
+        s.deesserMode = 1; // Shelf
+        s.deesserFreqHz = 6500.0f;
+        s.deesserMaxReductionDb = 6.0f;
+        e.setSettings(s);
+        std::vector<float> l(88200), r(88200);
+        fillSine(l, r, 0.25f, 12000.0, kSampleRate);
+        processAll(e, l, r);
+        const double gainDb = componentGainDb(l, 12000.0, 0.25, kSampleRate, 44100);
+        std::cout << "deesserShelf: 12kHz gain=" << gainDb << " dB (expected < -3 dB)\n";
+        CHECK(gainDb < -3.0);
+    }
+    // Sidechain listen passes high sibilant energy and attenuates low energy.
+    {
+        auto scGain = [](double freq) {
+            sdvoice::VoiceEngine e;
+            e.prepare(kSampleRate, kBlock);
+            sdvoice::VoiceSettings s = deesserOnlySettings();
+            s.deesserListen = true;
+            s.deesserFreqHz = 6500.0f;
+            e.setSettings(s);
+            std::vector<float> l(44100), r(44100);
+            fillSine(l, r, 0.25f, freq, kSampleRate);
+            processAll(e, l, r);
+            return 20.0 * std::log10(std::max(windowRms(l, 22050, 22050), 1e-12) / (0.25 / std::sqrt(2.0)));
+        };
+        const double gLow = scGain(300.0);
+        const double gHigh = scGain(10000.0);
+        std::cout << "deesserListen: 300Hz=" << gLow << " dB, 10kHz=" << gHigh << " dB\n";
+        CHECK(gLow < -20.0);
+        CHECK(gHigh > -3.0);
+    }
+}
+
+void testResonance5BandSharpnessAndDelta()
+{
+    // Interpolated bands (800 Hz = band 1, 4 kHz = band 3) engage with Low/Mid/High amounts.
+    for (auto c : { std::pair<int, double>{ 1, 800.0 }, std::pair<int, double>{ 3, 4000.0 } })
+    {
+        sdvoice::VoiceEngine e;
+        e.prepare(kSampleRate, kBlock);
+        sdvoice::VoiceSettings s;
+        s.levelerOn = false;
+        s.deesserOn = false;
+        s.presenceOn = false;
+        s.resonanceLowAmount = 100.0f;
+        s.resonanceMidAmount = 100.0f;
+        s.resonanceHighAmount = 100.0f;
+        e.setSettings(s);
+        std::vector<float> l(88200), r(88200);
+        fillSine(l, r, 0.25f, c.second, kSampleRate);
+        processAll(e, l, r);
+        const float gr = e.getResonanceBandGrDb(c.first);
+        std::cout << "resonance5Band band " << c.first << " (" << c.second << "Hz): GR=" << gr << " dB\n";
+        CHECK(gr > 7.0f);
+    }
+    // Resonance Delta outputs non-zero when engaged and exact silence at 0 GR.
+    {
+        sdvoice::VoiceEngine e;
+        e.prepare(kSampleRate, kBlock);
+        sdvoice::VoiceSettings s;
+        s.levelerOn = false;
+        s.deesserOn = false;
+        s.presenceOn = false;
+        s.resonanceMidAmount = 100.0f;
+        s.resonanceDelta = true;
+        e.setSettings(s);
+        std::vector<float> l(88200), r(88200);
+        fillSine(l, r, 0.25f, 1800.0, kSampleRate);
+        processAll(e, l, r);
+        CHECK(peakOf(l, r, 44100) > 0.05f);
+    }
+    {
+        sdvoice::VoiceEngine e;
+        e.prepare(kSampleRate, kBlock);
+        sdvoice::VoiceSettings s;
+        s.levelerOn = false;
+        s.deesserOn = false;
+        s.presenceOn = false;
+        s.resonanceLowAmount = 0.0f;
+        s.resonanceMidAmount = 0.0f;
+        s.resonanceHighAmount = 0.0f;
+        s.resonanceDelta = true;
+        e.setSettings(s);
+        std::vector<float> l(88200), r(88200);
+        fillSine(l, r, 0.25f, 1800.0, kSampleRate);
+        processAll(e, l, r);
+        CHECK(peakOf(l, r, 44100) < 1e-5f);
+    }
+    std::cout << "resonanceDelta: PASS\n";
+}
+
 } // namespace
 
 int main()
@@ -2301,6 +2442,7 @@ int main()
     testPlosiveDetection();
     testPlosiveNoFalseTrigger();
     testPlosiveBandLimit();
+    testPlosiveLowAttenuation();
     testPlosiveBitIdentity();
     testBreathDetection();
     testBreathAutoRecovery();
@@ -2318,6 +2460,8 @@ int main()
     testLevelerInitialisation();
     testLevelerStereoLink();
     testLevelerLatency192kAllOn();
+    testDeesserShelfAndListen();
+    testResonance5BandSharpnessAndDelta();
     std::cout << "VoiceEngineTest: ALL CHECKS PASSED\n";
     return 0;
 }

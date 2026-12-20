@@ -220,6 +220,7 @@ void testLatency()
     // Back to Off: latency returns to 0.
     setChoice (proc, "deesser_lookahead", 0);
     juce::AudioBuffer<float> buffer2 (2, 512);
+    buffer2.clear();
     proc.processBlock (buffer2, midi);
     CHECK (proc.getLatencySamples() == 0);
     std::cout << "  [OK] latency 220 / impulse / back to 0\n";
@@ -298,6 +299,13 @@ void testPresetApply()
     CHECK (getPlain (proc, "deesser_delta") > 0.5f);
     CHECK (proc.getSavedPresetIndex() == 6);
     std::cout << "  [OK] Dialogue Clean values; lookahead/delta preserved\n";
+
+    // Lookahead and Delta are outside presets, so changing them
+    // keeps the current preset index intact.
+    setChoice (proc, "deesser_lookahead", 0);
+    setParam (proc, "deesser_delta", 0.0f);
+    CHECK (proc.getSavedPresetIndex() == 6);
+    std::cout << "  [OK] lookahead/delta edit keeps preset index\n";
 
     // A manual edit turns the state Custom.
     setParam (proc, "deesser_sensitivity", 99.0f);
@@ -468,6 +476,9 @@ void testTransientWiring()
         setParam (proc, "deesser", 0.0f);
         setParam (proc, "resonance", 0.0f);
         setParam (proc, "presence", 0.0f);
+        setParam (proc, "plosive", 0.0f);
+        setParam (proc, "breath", 0.0f);
+        setParam (proc, "leveler", 0.0f);
         setParam (proc, "mono_low", 1.0f);
         juce::MidiBuffer midi;
         juce::AudioBuffer<float> buffer (2, 512);
@@ -753,7 +764,7 @@ void testEditor()
     };
     walk (editor.get());
     std::cout << "editor: " << sliders.size() << " knobs found\n";
-    CHECK (sliders.size() == 21);
+    CHECK (sliders.size() == 22);
     for (auto* s : sliders)
     {
         CHECK (s->isDoubleClickReturnEnabled());
@@ -989,17 +1000,23 @@ void testAllParamsWiring()
         { "deesser_max_reduction", 12.0f, false, Sig::Sine65k, nullptr },
         { "deesser_release", 200.0f, false, Sig::Gated65k, nullptr },
         { "deesser_lookahead", 2.0f, true, Sig::Sine1k, nullptr },
+        { "deesser_mode", 1.0f, true, Sig::Sine11k, nullptr },
         { "deesser_delta", 1.0f, false, Sig::Sine65k, nullptr },
+        { "deesser_listen", 1.0f, false, Sig::Sine1k, nullptr },
         { "resonance", 0.0f, false, Sig::Sine18k,
           both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
         { "resonance_low_amount", 100.0f, false, Sig::Sine350, setP ("deesser", 0.0f) },
         { "resonance_mid_amount", 100.0f, false, Sig::Sine18k, setP ("deesser", 0.0f) },
         { "resonance_high_amount", 100.0f, false, Sig::Sine11k, setP ("deesser", 0.0f) },
+        { "resonance_sharpness", 4.0f, false, Sig::Mix300_18k,
+          both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
         { "resonance_threshold", 0.0f, false, Sig::Mix300_18k,
           both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
         { "resonance_max_reduction", 12.0f, false, Sig::Sine18k,
           both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
         { "resonance_release", 400.0f, false, Sig::Gated18k,
+          both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
+        { "resonance_delta", 1.0f, false, Sig::Sine18k,
           both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
         { "presence", 0.0f, false, Sig::Sine35k, nullptr },
         { "presence_freq", 2000.0f, false, Sig::Sine35k, nullptr },
@@ -1018,7 +1035,7 @@ void testAllParamsWiring()
         { "mix", 50.0f, false, Sig::Sine65k, nullptr },
         { "output_gain", 6.0f, false, Sig::Sine1k, nullptr },
     };
-    CHECK (cases.size() == 31);
+    CHECK (cases.size() == 35);
     for (const auto& c : cases)
     {
         auto applyAlt = [&c] (SDVoiceAudioProcessor& p) {
@@ -1417,6 +1434,33 @@ int main()
     testStateV2AndV1Compat();
     testNonFiniteStateGuard();
     testPresetsComplete();
+
+    // Defensive checks: invalid state inputs and larger-than-prepared blocks.
+    {
+        SDVoiceAudioProcessor proc;
+        proc.prepareToPlay (kSampleRate, 512);
+        proc.setStateInformation (nullptr, 0);
+        proc.setStateInformation (nullptr, 16);
+        int dummy = 0;
+        proc.setStateInformation (&dummy, -4);
+        CHECK (proc.getSavedPresetIndex() == 0);
+
+        setParam (proc, "input_gain", 6.0f);
+        setParam (proc, "deesser", 0.0f);
+        setParam (proc, "resonance", 0.0f);
+        setParam (proc, "presence", 0.0f);
+        setParam (proc, "leveler", 0.0f);
+        setParam (proc, "plosive", 0.0f);
+        setParam (proc, "breath", 0.0f);
+        juce::AudioBuffer<float> big (2, 1024);
+        juce::MidiBuffer midi;
+        fillSine (big, 0.25f, 1000.0);
+        juce::AudioBuffer<float> bigIn (2, 1024);
+        bigIn.makeCopyOf (big);
+        proc.processBlock (big, midi);
+        CHECK (maxAbsDiff (big, bigIn) > 0.1f);
+        std::cout << "  [OK] invalid state inputs & oversized block\n";
+    }
 
     std::cout << "All ProcessorTest checks PASSED.\n";
     return 0;

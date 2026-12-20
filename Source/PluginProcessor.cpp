@@ -15,14 +15,18 @@ const juce::String SDVoiceAudioProcessor::paramDeesserSensitivity = "deesser_sen
 const juce::String SDVoiceAudioProcessor::paramDeesserMaxReduction = "deesser_max_reduction";
 const juce::String SDVoiceAudioProcessor::paramDeesserRelease = "deesser_release";
 const juce::String SDVoiceAudioProcessor::paramDeesserLookahead = "deesser_lookahead";
+const juce::String SDVoiceAudioProcessor::paramDeesserMode = "deesser_mode";
 const juce::String SDVoiceAudioProcessor::paramDeesserDelta = "deesser_delta";
+const juce::String SDVoiceAudioProcessor::paramDeesserListen = "deesser_listen";
 const juce::String SDVoiceAudioProcessor::paramResonance = "resonance";
 const juce::String SDVoiceAudioProcessor::paramResonanceLowAmount = "resonance_low_amount";
 const juce::String SDVoiceAudioProcessor::paramResonanceMidAmount = "resonance_mid_amount";
 const juce::String SDVoiceAudioProcessor::paramResonanceHighAmount = "resonance_high_amount";
+const juce::String SDVoiceAudioProcessor::paramResonanceSharpness = "resonance_sharpness";
 const juce::String SDVoiceAudioProcessor::paramResonanceThreshold = "resonance_threshold";
 const juce::String SDVoiceAudioProcessor::paramResonanceMaxReduction = "resonance_max_reduction";
 const juce::String SDVoiceAudioProcessor::paramResonanceRelease = "resonance_release";
+const juce::String SDVoiceAudioProcessor::paramResonanceDelta = "resonance_delta";
 const juce::String SDVoiceAudioProcessor::paramPresence = "presence";
 const juce::String SDVoiceAudioProcessor::paramPresenceFreq = "presence_freq";
 const juce::String SDVoiceAudioProcessor::paramPresenceGain = "presence_gain";
@@ -60,8 +64,13 @@ std::unique_ptr<juce::AudioParameterFloat> makeFloat(
             .withStringFromValueFunction (
                 [decimals] (float v, int)
                 {
-                    return juce::String::formatted (
-                        decimals == 0 ? "%.0f" : "%.1f", v);
+                    if (decimals == 0)
+                    {
+                        const float rounded = std::abs (v) < 0.5f ? 0.0f : v;
+                        return juce::String::formatted ("%.0f", rounded);
+                    }
+                    const float rounded = std::abs (v) < 0.05f ? 0.0f : v;
+                    return juce::String::formatted ("%.1f", rounded);
                 }));
 }
 
@@ -97,14 +106,18 @@ SDVoiceAudioProcessor::SDVoiceAudioProcessor()
     pDeesserMaxReduction = cache (paramDeesserMaxReduction);
     pDeesserRelease = cache (paramDeesserRelease);
     pDeesserLookahead = cache (paramDeesserLookahead);
+    pDeesserMode = cache (paramDeesserMode);
     pDeesserDelta = cache (paramDeesserDelta);
+    pDeesserListen = cache (paramDeesserListen);
     pResonance = cache (paramResonance);
     pResonanceLowAmount = cache (paramResonanceLowAmount);
     pResonanceMidAmount = cache (paramResonanceMidAmount);
     pResonanceHighAmount = cache (paramResonanceHighAmount);
+    pResonanceSharpness = cache (paramResonanceSharpness);
     pResonanceThreshold = cache (paramResonanceThreshold);
     pResonanceMaxReduction = cache (paramResonanceMaxReduction);
     pResonanceRelease = cache (paramResonanceRelease);
+    pResonanceDelta = cache (paramResonanceDelta);
     pPresence = cache (paramPresence);
     pPresenceFreq = cache (paramPresenceFreq);
     pPresenceGain = cache (paramPresenceGain);
@@ -129,8 +142,16 @@ SDVoiceAudioProcessor::~SDVoiceAudioProcessor()
             apvts.removeParameterListener (ranged->getParameterID(), this);
 }
 
-void SDVoiceAudioProcessor::parameterChanged (const juce::String&, float)
+void SDVoiceAudioProcessor::parameterChanged (const juce::String& parameterID, float)
 {
+    // Lookahead and monitor toggles are outside presets, so editing
+    // them should not mark the current preset as Custom.
+    if (parameterID == paramDeesserLookahead
+        || parameterID == paramDeesserDelta
+        || parameterID == paramDeesserListen
+        || parameterID == paramResonanceDelta)
+        return;
+
     // Any manual edit (knob, automation, host) turns the state
     // Custom; preset application / state restore suppresses this.
     if (suppressPresetWatch.load() == 0)
@@ -162,15 +183,21 @@ SDVoiceAudioProcessor::createParameterLayout()
         juce::ParameterID { paramDeesserLookahead, 1 }, "Deesser Lookahead",
         juce::StringArray { "Off", "3 ms", "5 ms" }, 0,
         ChoiceAttr().withAutomatable (false)));
+    params.push_back (std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID { paramDeesserMode, 1 }, "Deesser Mode",
+        juce::StringArray { "Peak", "Shelf" }, 0));
     params.push_back (makeBool (paramDeesserDelta, "Deesser Delta", false));
-    // 15-21 Resonance
+    params.push_back (makeBool (paramDeesserListen, "Deesser Listen", false));
+    // 15-21 Resonance (5 bands internally)
     params.push_back (makeBool (paramResonance, "Resonance", true));
     params.push_back (makeFloat (paramResonanceLowAmount, "Resonance Low Amount", 0.0f, 100.0f, 30.0f, "%", 0.1f, 1));
     params.push_back (makeFloat (paramResonanceMidAmount, "Resonance Mid Amount", 0.0f, 100.0f, 30.0f, "%", 0.1f, 1));
     params.push_back (makeFloat (paramResonanceHighAmount, "Resonance High Amount", 0.0f, 100.0f, 30.0f, "%", 0.1f, 1));
+    params.push_back (makeFloat (paramResonanceSharpness, "Resonance Sharpness", 1.0f, 4.0f, 1.0f, "Q", 0.1f, 1));
     params.push_back (makeFloat (paramResonanceThreshold, "Resonance Threshold", -30.0f, 0.0f, -12.0f, "dB", 0.1f, 1));
     params.push_back (makeFloat (paramResonanceMaxReduction, "Resonance Max Reduction", 0.0f, 12.0f, 8.0f, "dB", 0.1f, 1));
     params.push_back (makeFloat (paramResonanceRelease, "Resonance Release", 30.0f, 400.0f, 150.0f, "ms", 1.0f, 0));
+    params.push_back (makeBool (paramResonanceDelta, "Resonance Delta", false));
     // 22-24 Presence
     params.push_back (makeBool (paramPresence, "Presence", true));
     params.push_back (makeFloat (paramPresenceFreq, "Presence Freq", 2000.0f, 5000.0f, 3500.0f, "Hz", 1.0f, 0));
@@ -250,14 +277,18 @@ sdvoice::VoiceSettings SDVoiceAudioProcessor::buildSettings() const noexcept
     s.deesserMaxReductionDb = plainValue (pDeesserMaxReduction);
     s.deesserReleaseMs = plainValue (pDeesserRelease);
     s.deesserLookaheadMs = lookaheadMs;
+    s.deesserMode = plainValue (pDeesserMode) > 0.5f ? 1 : 0;
     s.deesserDelta = plainValue (pDeesserDelta) > 0.5f;
+    s.deesserListen = plainValue (pDeesserListen) > 0.5f;
     s.resonanceOn = plainValue (pResonance) > 0.5f;
     s.resonanceLowAmount = plainValue (pResonanceLowAmount);
     s.resonanceMidAmount = plainValue (pResonanceMidAmount);
     s.resonanceHighAmount = plainValue (pResonanceHighAmount);
+    s.resonanceSharpness = plainValue (pResonanceSharpness);
     s.resonanceThresholdDb = plainValue (pResonanceThreshold);
     s.resonanceMaxReductionDb = plainValue (pResonanceMaxReduction);
     s.resonanceReleaseMs = plainValue (pResonanceRelease);
+    s.resonanceDelta = plainValue (pResonanceDelta) > 0.5f;
     s.presenceOn = plainValue (pPresence) > 0.5f;
     s.presenceFreqHz = plainValue (pPresenceFreq);
     s.presenceGainDb = plainValue (pPresenceGain);
@@ -276,13 +307,14 @@ void SDVoiceAudioProcessor::feedBypassRing (const juce::AudioBuffer<float>& buff
     const int ringSize = static_cast<int> (bypassDryL_.size());
     if (ringSize <= 0 || buffer.getNumChannels() < 2)
         return;
+    const int ringMask = ringSize - 1;
     const float* inL = buffer.getReadPointer (0);
     const float* inR = buffer.getReadPointer (1);
     for (int n = 0; n < buffer.getNumSamples(); ++n)
     {
         bypassDryL_[static_cast<size_t> (bypassWritePos_)] = std::isfinite (inL[n]) ? inL[n] : 0.0f;
         bypassDryR_[static_cast<size_t> (bypassWritePos_)] = std::isfinite (inR[n]) ? inR[n] : 0.0f;
-        bypassWritePos_ = (bypassWritePos_ + 1) % ringSize;
+        bypassWritePos_ = (bypassWritePos_ + 1) & ringMask;
     }
 }
 
@@ -310,8 +342,15 @@ void SDVoiceAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // Input peak (pre-processing).
     float inPeak = 0.0f;
     for (int ch = 0; ch < 2; ++ch)
+    {
+        const float* ptr = buffer.getReadPointer (ch);
         for (int n = 0; n < numSamples; ++n)
-            inPeak = std::max (inPeak, std::abs (buffer.getReadPointer (ch)[n]));
+        {
+            const float v = ptr[n];
+            if (std::isfinite (v))
+                inPeak = std::max (inPeak, std::abs (v));
+        }
+    }
     inPeakDb.store (inPeak > 0.0f ? 20.0f * std::log10 (inPeak) : -100.0f);
 
     engine.setSettings (buildSettings());
@@ -328,8 +367,11 @@ void SDVoiceAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     float outPeak = 0.0f;
     for (int ch = 0; ch < 2; ++ch)
+    {
+        const float* ptr = buffer.getReadPointer (ch);
         for (int n = 0; n < numSamples; ++n)
-            outPeak = std::max (outPeak, std::abs (buffer.getReadPointer (ch)[n]));
+            outPeak = std::max (outPeak, std::abs (ptr[n]));
+    }
     outPeakDb.store (outPeak > 0.0f ? 20.0f * std::log10 (outPeak) : -100.0f);
     grDb.store (engine.getGainReductionDb());
     plosiveGrDb.store (engine.getPlosiveGrDb());
@@ -381,20 +423,24 @@ void SDVoiceAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
         return;
 
     float inPeak = 0.0f;
+    const int ringMask = ringSize - 1;
+    const int clampedDelay = std::min (std::max (0, bypassDelay_), ringMask);
     for (int n = 0; n < numSamples; ++n)
     {
         const float inL = outL[n];
         const float inR = outR[n];
-        inPeak = std::max ({ inPeak, std::abs (inL), std::abs (inR) });
+        if (std::isfinite (inL)) inPeak = std::max (inPeak, std::abs (inL));
+        if (std::isfinite (inR)) inPeak = std::max (inPeak, std::abs (inR));
         bypassDryL_[static_cast<size_t> (bypassWritePos_)] = std::isfinite (inL) ? inL : 0.0f;
         bypassDryR_[static_cast<size_t> (bypassWritePos_)] = std::isfinite (inR) ? inR : 0.0f;
-        const int readPos = (bypassWritePos_ - bypassDelay_ + ringSize * 2) % ringSize;
+        const int readPos = (bypassWritePos_ - clampedDelay) & ringMask;
         outL[n] = bypassDryL_[static_cast<size_t> (readPos)];
         outR[n] = bypassDryR_[static_cast<size_t> (readPos)];
-        bypassWritePos_ = (bypassWritePos_ + 1) % ringSize;
+        bypassWritePos_ = (bypassWritePos_ + 1) & ringMask;
     }
-    inPeakDb.store (inPeak > 0.0f ? 20.0f * std::log10 (inPeak) : -100.0f);
-    outPeakDb.store (inPeakDb.load());
+    const float peakDbVal = inPeak > 0.0f ? 20.0f * std::log10 (inPeak) : -100.0f;
+    inPeakDb.store (peakDbVal);
+    outPeakDb.store (peakDbVal);
     grDb.store (0.0f);
     plosiveGrDb.store (0.0f);
     breathGrDb.store (0.0f);
@@ -410,41 +456,97 @@ juce::AudioProcessorEditor* SDVoiceAudioProcessor::createEditor()
 
 // ---------------------------------------------------------------------------
 // Presets (spec 7). Listed parameters take the preset value; unlisted
-// parameters return to their default. Deesser Lookahead and Deesser
-// Delta are never overwritten by a preset.
+// parameters return to their default. Deesser Lookahead, Deesser
+// Delta, Deesser Listen, and Resonance Delta are never overwritten
+// by a preset.
 // ---------------------------------------------------------------------------
 namespace
 {
-void setPlain (juce::AudioProcessorValueTreeState& apvts, const juce::String& id, float plain)
+void sanitizeStateTree (juce::ValueTree& state)
 {
-    if (auto* p = apvts.getParameter (id))
-        p->setValueNotifyingHost (p->convertTo0to1 (plain));
-}
-
-void setChoice (juce::AudioProcessorValueTreeState& apvts, const juce::String& id, int index)
-{
-    if (auto* p = apvts.getParameter (id))
-        p->setValueNotifyingHost (p->convertTo0to1 (static_cast<float> (index)));
-}
-
-void setBool (juce::AudioProcessorValueTreeState& apvts, const juce::String& id, bool v)
-{
-    setPlain (apvts, id, v ? 1.0f : 0.0f);
-}
-
-void resetToDefaults (juce::AudioProcessorValueTreeState& apvts)
-{
-    for (auto* p : apvts.processor.getParameters())
+    // Remove non-finite parameter entries before replaceState so
+    // JUCE falls back to parameter defaults instead of clamping
+    // +/-Inf to range edges.
+    for (int i = state.getNumChildren() - 1; i >= 0; --i)
     {
-        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+        auto child = state.getChild (i);
+        const auto v = child.getProperty ("value");
+        if (v.isDouble() || v.isInt() || v.isInt64())
         {
-            const juce::String id = ranged->getParameterID();
-            if (id == SDVoiceAudioProcessor::paramDeesserLookahead
-                || id == SDVoiceAudioProcessor::paramDeesserDelta)
-                continue; // never overwritten by a preset
-            ranged->setValueNotifyingHost (ranged->getDefaultValue());
+            const double d = static_cast<double> (v);
+            if (! std::isfinite (d))
+                state.removeChild (i, nullptr);
+        }
+        else if (v.isString())
+        {
+            const auto s = v.toString().trim().toLowerCase();
+            if (s == "nan" || s == "-nan" || s == "+nan"
+                || s == "inf" || s == "-inf" || s == "+inf"
+                || s == "infinity" || s == "-infinity" || s == "+infinity")
+                state.removeChild (i, nullptr);
         }
     }
+}
+
+void preserveParamInTree (juce::ValueTree& state, const juce::String& id, float plainVal)
+{
+    for (auto child : state)
+    {
+        if (child.getProperty ("id").toString() == id)
+        {
+            child.setProperty ("value", static_cast<double> (plainVal), nullptr);
+            return;
+        }
+    }
+    juce::ValueTree paramTree ("PARAM");
+    paramTree.setProperty ("id", id, nullptr);
+    paramTree.setProperty ("value", static_cast<double> (plainVal), nullptr);
+    state.addChild (paramTree, -1, nullptr);
+}
+
+void setParamWithGesture (juce::RangedAudioParameter* p, float norm)
+{
+    if (p == nullptr)
+        return;
+    norm = juce::jlimit (0.0f, 1.0f, norm);
+    if (std::abs (p->getValue() - norm) <= 1e-7f)
+        return;
+    p->beginChangeGesture();
+    p->setValueNotifyingHost (norm);
+    p->endChangeGesture();
+}
+
+void setPlain (juce::AudioProcessorValueTreeState& apvts,
+               std::vector<std::pair<juce::String, float>>& targets,
+               const juce::String& id, float plain)
+{
+    if (auto* p = apvts.getParameter (id))
+    {
+        const float norm = p->convertTo0to1 (plain);
+        for (auto& kv : targets)
+        {
+            if (kv.first == id)
+            {
+                kv.second = norm;
+                return;
+            }
+        }
+        targets.emplace_back (id, norm);
+    }
+}
+
+void setChoice (juce::AudioProcessorValueTreeState& apvts,
+                std::vector<std::pair<juce::String, float>>& targets,
+                const juce::String& id, int index)
+{
+    setPlain (apvts, targets, id, static_cast<float> (index));
+}
+
+void setBool (juce::AudioProcessorValueTreeState& apvts,
+              std::vector<std::pair<juce::String, float>>& targets,
+              const juce::String& id, bool v)
+{
+    setPlain (apvts, targets, id, v ? 1.0f : 0.0f);
 }
 } // namespace
 
@@ -465,127 +567,148 @@ juce::String SDVoiceAudioProcessor::getPresetName (int presetIndex)
 
 void SDVoiceAudioProcessor::applyPreset (juce::AudioProcessorValueTreeState& apvts, int presetIndex)
 {
-    resetToDefaults (apvts);
+    // Build all target values first, then apply each changed
+    // parameter once with begin/endChangeGesture so host Undo
+    // does not see duplicate default spikes.
+    std::vector<std::pair<juce::String, float>> targets;
+    targets.reserve (31);
+    for (auto* p : apvts.processor.getParameters())
+    {
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+        {
+            const juce::String id = ranged->getParameterID();
+            if (id == SDVoiceAudioProcessor::paramDeesserLookahead
+                || id == SDVoiceAudioProcessor::paramDeesserDelta
+                || id == SDVoiceAudioProcessor::paramDeesserListen
+                || id == SDVoiceAudioProcessor::paramResonanceDelta)
+                continue; // never overwritten by a preset
+            targets.emplace_back (id, ranged->getDefaultValue());
+        }
+    }
+
     const int i = juce::jlimit (0, getNumPresets() - 1, presetIndex);
     switch (i)
     {
         case 0: // Default
-            setPlain (apvts, paramDeesserFreq, 6500.0f);
-            setPlain (apvts, paramDeesserSensitivity, 40.0f);
-            setPlain (apvts, paramDeesserMaxReduction, 6.0f);
-            setPlain (apvts, paramDeesserRelease, 80.0f);
-            setPlain (apvts, paramResonanceLowAmount, 30.0f);
-            setPlain (apvts, paramResonanceMidAmount, 30.0f);
-            setPlain (apvts, paramResonanceHighAmount, 30.0f);
-            setPlain (apvts, paramResonanceRelease, 150.0f);
-            setPlain (apvts, paramPresenceFreq, 3500.0f);
-            setPlain (apvts, paramPresenceGain, 2.0f);
-            setChoice (apvts, paramLevelerMode, 0);
-            setPlain (apvts, paramLevelerStrength, 30.0f);
-            setPlain (apvts, paramLevelerMaxCorrection, 4.0f);
-            setPlain (apvts, paramLevelerSpill, -42.0f);
-            setPlain (apvts, paramBreathAmount, 20.0f);
-            setPlain (apvts, paramPlosiveAmount, 30.0f);
+            setPlain (apvts, targets, paramDeesserFreq, 6500.0f);
+            setPlain (apvts, targets, paramDeesserSensitivity, 40.0f);
+            setPlain (apvts, targets, paramDeesserMaxReduction, 6.0f);
+            setPlain (apvts, targets, paramDeesserRelease, 80.0f);
+            setPlain (apvts, targets, paramResonanceLowAmount, 30.0f);
+            setPlain (apvts, targets, paramResonanceMidAmount, 30.0f);
+            setPlain (apvts, targets, paramResonanceHighAmount, 30.0f);
+            setPlain (apvts, targets, paramResonanceRelease, 150.0f);
+            setPlain (apvts, targets, paramPresenceFreq, 3500.0f);
+            setPlain (apvts, targets, paramPresenceGain, 2.0f);
+            setChoice (apvts, targets, paramLevelerMode, 0);
+            setPlain (apvts, targets, paramLevelerStrength, 30.0f);
+            setPlain (apvts, targets, paramLevelerMaxCorrection, 4.0f);
+            setPlain (apvts, targets, paramLevelerSpill, -42.0f);
+            setPlain (apvts, targets, paramBreathAmount, 20.0f);
+            setPlain (apvts, targets, paramPlosiveAmount, 30.0f);
             break;
         case 1: // Sibilance Strong
-            setPlain (apvts, paramDeesserFreq, 6500.0f);
-            setPlain (apvts, paramDeesserSensitivity, 70.0f);
-            setPlain (apvts, paramDeesserMaxReduction, 10.0f);
-            setPlain (apvts, paramDeesserRelease, 70.0f);
-            setPlain (apvts, paramResonanceHighAmount, 50.0f);
-            setPlain (apvts, paramResonanceLowAmount, 30.0f);
-            setPlain (apvts, paramResonanceMidAmount, 30.0f);
-            setPlain (apvts, paramPresenceFreq, 3500.0f);
-            setPlain (apvts, paramPresenceGain, 1.0f);
+            setPlain (apvts, targets, paramDeesserFreq, 6500.0f);
+            setPlain (apvts, targets, paramDeesserSensitivity, 70.0f);
+            setPlain (apvts, targets, paramDeesserMaxReduction, 10.0f);
+            setPlain (apvts, targets, paramDeesserRelease, 70.0f);
+            setPlain (apvts, targets, paramResonanceHighAmount, 50.0f);
+            setPlain (apvts, targets, paramResonanceLowAmount, 30.0f);
+            setPlain (apvts, targets, paramResonanceMidAmount, 30.0f);
+            setPlain (apvts, targets, paramPresenceFreq, 3500.0f);
+            setPlain (apvts, targets, paramPresenceGain, 1.0f);
             break;
         case 2: // Breath Heavy
-            setPlain (apvts, paramBreathAmount, 60.0f);
-            setPlain (apvts, paramDeesserFreq, 6500.0f);
-            setPlain (apvts, paramDeesserSensitivity, 40.0f);
-            setPlain (apvts, paramDeesserRelease, 80.0f);
-            setChoice (apvts, paramLevelerMode, 0);
-            setPlain (apvts, paramLevelerStrength, 30.0f);
-            setPlain (apvts, paramPresenceFreq, 3500.0f);
-            setPlain (apvts, paramPresenceGain, 2.0f);
+            setPlain (apvts, targets, paramBreathAmount, 60.0f);
+            setPlain (apvts, targets, paramDeesserFreq, 6500.0f);
+            setPlain (apvts, targets, paramDeesserSensitivity, 40.0f);
+            setPlain (apvts, targets, paramDeesserRelease, 80.0f);
+            setChoice (apvts, targets, paramLevelerMode, 0);
+            setPlain (apvts, targets, paramLevelerStrength, 30.0f);
+            setPlain (apvts, targets, paramPresenceFreq, 3500.0f);
+            setPlain (apvts, targets, paramPresenceGain, 2.0f);
             break;
         case 3: // Whisper
-            setBool (apvts, paramBreath, false);
-            setPlain (apvts, paramBreathAmount, 10.0f);
-            setPlain (apvts, paramDeesserFreq, 6000.0f);
-            setPlain (apvts, paramDeesserSensitivity, 35.0f);
-            setPlain (apvts, paramResonanceLowAmount, 20.0f);
-            setPlain (apvts, paramResonanceMidAmount, 20.0f);
-            setPlain (apvts, paramResonanceHighAmount, 30.0f);
-            setPlain (apvts, paramPresenceFreq, 3500.0f);
-            setPlain (apvts, paramPresenceGain, 4.0f);
-            setChoice (apvts, paramLevelerMode, 0);
-            setPlain (apvts, paramLevelerStrength, 50.0f);
-            setPlain (apvts, paramLevelerSpill, -54.0f);
+            setBool (apvts, targets, paramBreath, false);
+            setPlain (apvts, targets, paramBreathAmount, 10.0f);
+            setPlain (apvts, targets, paramDeesserFreq, 6000.0f);
+            setPlain (apvts, targets, paramDeesserSensitivity, 35.0f);
+            setPlain (apvts, targets, paramResonanceLowAmount, 20.0f);
+            setPlain (apvts, targets, paramResonanceMidAmount, 20.0f);
+            setPlain (apvts, targets, paramResonanceHighAmount, 30.0f);
+            setPlain (apvts, targets, paramPresenceFreq, 3500.0f);
+            setPlain (apvts, targets, paramPresenceGain, 4.0f);
+            setChoice (apvts, targets, paramLevelerMode, 0);
+            setPlain (apvts, targets, paramLevelerStrength, 50.0f);
+            setPlain (apvts, targets, paramLevelerSpill, -54.0f);
             break;
         case 4: // Shout
-            setPlain (apvts, paramResonanceLowAmount, 50.0f);
-            setPlain (apvts, paramResonanceMidAmount, 50.0f);
-            setPlain (apvts, paramResonanceHighAmount, 50.0f);
-            setPlain (apvts, paramResonanceThreshold, -14.0f);
-            setPlain (apvts, paramResonanceMaxReduction, 10.0f);
-            setPlain (apvts, paramResonanceRelease, 120.0f);
-            setPlain (apvts, paramPlosiveAmount, 60.0f);
-            setPlain (apvts, paramDeesserFreq, 7000.0f);
-            setPlain (apvts, paramDeesserSensitivity, 60.0f);
-            setPlain (apvts, paramDeesserMaxReduction, 8.0f);
-            setPlain (apvts, paramDeesserRelease, 70.0f);
-            setPlain (apvts, paramPresenceFreq, 3000.0f);
-            setPlain (apvts, paramPresenceGain, 1.0f);
-            setChoice (apvts, paramLevelerMode, 0);
-            setPlain (apvts, paramLevelerStrength, 60.0f);
-            setPlain (apvts, paramLevelerMaxCorrection, 6.0f);
-            setPlain (apvts, paramLevelerSpill, -36.0f);
+            setPlain (apvts, targets, paramResonanceLowAmount, 50.0f);
+            setPlain (apvts, targets, paramResonanceMidAmount, 50.0f);
+            setPlain (apvts, targets, paramResonanceHighAmount, 50.0f);
+            setPlain (apvts, targets, paramResonanceThreshold, -14.0f);
+            setPlain (apvts, targets, paramResonanceMaxReduction, 10.0f);
+            setPlain (apvts, targets, paramResonanceRelease, 120.0f);
+            setPlain (apvts, targets, paramPlosiveAmount, 60.0f);
+            setPlain (apvts, targets, paramDeesserFreq, 7000.0f);
+            setPlain (apvts, targets, paramDeesserSensitivity, 60.0f);
+            setPlain (apvts, targets, paramDeesserMaxReduction, 8.0f);
+            setPlain (apvts, targets, paramDeesserRelease, 70.0f);
+            setPlain (apvts, targets, paramPresenceFreq, 3000.0f);
+            setPlain (apvts, targets, paramPresenceGain, 1.0f);
+            setChoice (apvts, targets, paramLevelerMode, 0);
+            setPlain (apvts, targets, paramLevelerStrength, 60.0f);
+            setPlain (apvts, targets, paramLevelerMaxCorrection, 6.0f);
+            setPlain (apvts, targets, paramLevelerSpill, -36.0f);
             break;
         case 5: // YTPMV Fast
-            setPlain (apvts, paramDeesserFreq, 6500.0f);
-            setPlain (apvts, paramDeesserSensitivity, 50.0f);
-            setPlain (apvts, paramDeesserRelease, 45.0f);
-            setPlain (apvts, paramResonanceLowAmount, 40.0f);
-            setPlain (apvts, paramResonanceMidAmount, 40.0f);
-            setPlain (apvts, paramResonanceHighAmount, 40.0f);
-            setPlain (apvts, paramResonanceRelease, 80.0f);
-            setChoice (apvts, paramLevelerMode, 1);
-            setPlain (apvts, paramLevelerStrength, 50.0f);
-            setPlain (apvts, paramLevelerMaxCorrection, 5.0f);
-            setPlain (apvts, paramLevelerSpill, -40.0f);
-            setPlain (apvts, paramPlosiveAmount, 40.0f);
-            setPlain (apvts, paramBreathAmount, 30.0f);
+            setPlain (apvts, targets, paramDeesserFreq, 6500.0f);
+            setPlain (apvts, targets, paramDeesserSensitivity, 50.0f);
+            setPlain (apvts, targets, paramDeesserRelease, 45.0f);
+            setPlain (apvts, targets, paramResonanceLowAmount, 40.0f);
+            setPlain (apvts, targets, paramResonanceMidAmount, 40.0f);
+            setPlain (apvts, targets, paramResonanceHighAmount, 40.0f);
+            setPlain (apvts, targets, paramResonanceRelease, 80.0f);
+            setChoice (apvts, targets, paramLevelerMode, 1);
+            setPlain (apvts, targets, paramLevelerStrength, 50.0f);
+            setPlain (apvts, targets, paramLevelerMaxCorrection, 5.0f);
+            setPlain (apvts, targets, paramLevelerSpill, -40.0f);
+            setPlain (apvts, targets, paramPlosiveAmount, 40.0f);
+            setPlain (apvts, targets, paramBreathAmount, 30.0f);
             break;
         case 6: // Dialogue Clean
-            setChoice (apvts, paramLevelerMode, 1);
-            setPlain (apvts, paramDeesserFreq, 5500.0f);
-            setPlain (apvts, paramDeesserSensitivity, 40.0f);
-            setPlain (apvts, paramDeesserMaxReduction, 6.0f);
-            setPlain (apvts, paramDeesserRelease, 80.0f);
-            setPlain (apvts, paramPlosiveAmount, 50.0f);
-            setPlain (apvts, paramPresenceFreq, 3000.0f);
-            setPlain (apvts, paramPresenceGain, 1.5f);
-            setPlain (apvts, paramBreathAmount, 40.0f);
-            setPlain (apvts, paramResonanceLowAmount, 30.0f);
-            setPlain (apvts, paramResonanceMidAmount, 30.0f);
-            setPlain (apvts, paramResonanceHighAmount, 30.0f);
-            setPlain (apvts, paramResonanceRelease, 150.0f);
-            setPlain (apvts, paramLevelerStrength, 40.0f);
-            setPlain (apvts, paramLevelerMaxCorrection, 4.0f);
-            setPlain (apvts, paramLevelerSpill, -42.0f);
+            setChoice (apvts, targets, paramLevelerMode, 1);
+            setPlain (apvts, targets, paramDeesserFreq, 5500.0f);
+            setPlain (apvts, targets, paramDeesserSensitivity, 40.0f);
+            setPlain (apvts, targets, paramDeesserMaxReduction, 6.0f);
+            setPlain (apvts, targets, paramDeesserRelease, 80.0f);
+            setPlain (apvts, targets, paramPlosiveAmount, 50.0f);
+            setPlain (apvts, targets, paramPresenceFreq, 3000.0f);
+            setPlain (apvts, targets, paramPresenceGain, 1.5f);
+            setPlain (apvts, targets, paramBreathAmount, 40.0f);
+            setPlain (apvts, targets, paramResonanceLowAmount, 30.0f);
+            setPlain (apvts, targets, paramResonanceMidAmount, 30.0f);
+            setPlain (apvts, targets, paramResonanceHighAmount, 30.0f);
+            setPlain (apvts, targets, paramResonanceRelease, 150.0f);
+            setPlain (apvts, targets, paramLevelerStrength, 40.0f);
+            setPlain (apvts, targets, paramLevelerMaxCorrection, 4.0f);
+            setPlain (apvts, targets, paramLevelerSpill, -42.0f);
             break;
         default:
             break;
     }
+
+    for (const auto& kv : targets)
+        setParamWithGesture (apvts.getParameter (kv.first), kv.second);
 }
 
 void SDVoiceAudioProcessor::applyPresetByIndex (int presetIndex)
 {
     const int i = juce::jlimit (0, getNumPresets() - 1, presetIndex);
-    suppressPresetWatch.store (1);
+    suppressPresetWatch.fetch_add (1);
     applyPreset (apvts, i);
     savedPresetIndex.store (i);
-    suppressPresetWatch.store (0);
+    suppressPresetWatch.fetch_sub (1);
     ignoreNextProgramZeroAfterRestore = false;
 }
 
@@ -617,11 +740,9 @@ const juce::String SDVoiceAudioProcessor::getProgramName (int index)
 
 // ---------------------------------------------------------------------------
 // A/B slots (processor-held, SD-EQ pattern). The slots cover every
-// parameter except Deesser Lookahead and Deesser Delta: those two
-// keep their current values across a switch, so A/B comparison
-// never moves the latency. Slots are stored as full APVTS
-// snapshots; the two excluded values inside a snapshot are
-// ignored on recall.
+// parameter except Deesser Lookahead, Deesser Delta, Deesser Listen,
+// and Resonance Delta: those four keep their current values across a
+// switch, so A/B comparison never moves latency or monitor state.
 // ---------------------------------------------------------------------------
 bool SDVoiceAudioProcessor::hasAbSlot (int slot) const noexcept
 {
@@ -661,16 +782,20 @@ void SDVoiceAudioProcessor::applySlotState (const juce::ValueTree& slotState)
 {
     if (! slotState.isValid())
         return;
-    // Deesser Lookahead / Delta are outside the A/B target set:
-    // keep the current values across the recall.
-    const float lookahead = pDeesserLookahead->getValue();
-    const float delta = pDeesserDelta->getValue();
-    suppressPresetWatch.store (1);
-    apvts.replaceState (slotState.createCopy());
-    pDeesserLookahead->setValueNotifyingHost (lookahead);
-    pDeesserDelta->setValueNotifyingHost (delta);
+    // Deesser Lookahead / Delta are outside the A/B target set.
+    // Rewrite them inside the copied tree before replaceState()
+    // so they never transiently switch to the old slot's value
+    // (which could race with the audio thread's latency check).
+    juce::ValueTree copy = slotState.createCopy();
+    sanitizeStateTree (copy);
+    preserveParamInTree (copy, paramDeesserLookahead, plainValue (pDeesserLookahead));
+    preserveParamInTree (copy, paramDeesserDelta, plainValue (pDeesserDelta));
+    preserveParamInTree (copy, paramDeesserListen, plainValue (pDeesserListen));
+    preserveParamInTree (copy, paramResonanceDelta, plainValue (pResonanceDelta));
+    suppressPresetWatch.fetch_add (1);
+    apvts.replaceState (copy);
     guardNonFiniteParameters();
-    suppressPresetWatch.store (0);
+    suppressPresetWatch.fetch_sub (1);
     savedPresetIndex.store (-1); // a recalled slot is a Custom state
     ignoreNextProgramZeroAfterRestore = false;
 }
@@ -730,6 +855,8 @@ void SDVoiceAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 
 void SDVoiceAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    if (data == nullptr || sizeInBytes <= 0)
+        return;
     juce::MemoryInputStream stream (data, static_cast<size_t> (sizeInBytes), false);
     juce::ValueTree state = juce::ValueTree::readFromStream (stream);
     if (! state.isValid())
@@ -748,10 +875,16 @@ void SDVoiceAudioProcessor::setStateInformation (const void* data, int sizeInByt
     {
         if (auto holder = state.getChildWithName ("ABSlotA"); holder.isValid()
             && holder.getNumChildren() > 0)
+        {
             restoredA = holder.getChild (0).createCopy();
+            sanitizeStateTree (restoredA);
+        }
         if (auto holder = state.getChildWithName ("ABSlotB"); holder.isValid()
             && holder.getNumChildren() > 0)
+        {
             restoredB = holder.getChild (0).createCopy();
+            sanitizeStateTree (restoredB);
+        }
     }
     if (auto holder = state.getChildWithName ("ABSlotA"); holder.isValid())
         state.removeChild (holder, nullptr);
@@ -761,28 +894,12 @@ void SDVoiceAudioProcessor::setStateInformation (const void* data, int sizeInByt
     state.removeProperty ("schemaVersion", nullptr);
     state.removeProperty ("abActiveSlot", nullptr);
 
-    // Sanitize before replaceState: a non-finite normalised
-    // value (+/-Inf) is clamped to the range edge by JUCE while
-    // loading, so it would survive the post-load guard below
-    // as a finite value. Removing the damaged child here makes
-    // replaceState leave that parameter at its default instead.
-    // NaN survives replaceState and is caught by the guard.
-    for (int i = state.getNumChildren() - 1; i >= 0; --i)
-    {
-        auto child = state.getChild (i);
-        const auto v = child.getProperty ("value");
-        if (v.isDouble() || v.isInt())
-        {
-            const double d = static_cast<double> (v);
-            if (! std::isfinite (d))
-                state.removeChild (i, nullptr);
-        }
-    }
+    sanitizeStateTree (state);
 
-    suppressPresetWatch.store (1);
+    suppressPresetWatch.fetch_add (1);
     apvts.replaceState (state);
     guardNonFiniteParameters();
-    suppressPresetWatch.store (0);
+    suppressPresetWatch.fetch_sub (1);
 
     // A/B restore. A slot tree of the wrong type is treated as
     // never-stored. With no A/B data (v1 / property-less), the
@@ -797,6 +914,10 @@ void SDVoiceAudioProcessor::setStateInformation (const void* data, int sizeInByt
     {
         abActiveSlot = 0;
         storeCurrentToSlot (0);
+    }
+    else if (! hasAbSlot (abActiveSlot))
+    {
+        storeCurrentToSlot (abActiveSlot);
     }
 
     savedPresetIndex.store (juce::jlimit (-1, getNumPresets() - 1, presetIndex));

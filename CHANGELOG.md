@@ -27,4 +27,10 @@
 - エディタを完成させた（TONE & LEVEL にレベラーのトグル、Mode、Strength / Max Correction / Spill ノブと -6〜0〜+6dB の双極メーターを追加し、ノブは 21 個になった。画面上部に A/B ボタンと Copy ボタンを追加した。モジュール On/Off ボタンは白地＋mainAccent 枠＋右上三角マーカー、フォントは 10.5px 下限ガード、双極ノブ（Input Gain / Presence Gain / Output Gain）には中央マーカーを適用した。Off セクションは固定配置のまま減光表示を既定とし、視認性確認で折りたたみに変える場合がある。バージョン表示は v0.1.0 stage 2c）。
 - レベラーと A/B、状態互換のテストを追加した（レベラー：-20/-12dBFS 区間の補正が Max Correction 4dB 以内で区間 RMS 差が 8dB から約 4.7dB へ縮小、120/200BPM のステップ応答と16分音符・フレーズ尺の区間 RMS 差、Off / Strength 0% のビット一致、Spill 未満でのゲインの厳密な Hold とポーズ明けの跳ね上がりなし、初期化時の補正 0dB、ステレオリンク、192kHz で全段 On のレイテンシ 960 サンプル維持。全31パラメータの配線確認、A/B 往復と Lookahead/Delta の除外、Copy、schemaVersion 2 の保存・復元と v1・プロパティなし状態の互換、非有限値を含む状態の既定値復帰、プリセット7つの完全性とスロット不変、エディタ 720×560 生成とノブ21個のダブルクリック既定値）。
 - CPU 測定（`VoicePerfTest`）に leveler-only（Vocal / Fast）と all-2c（全段）の構成を追加した（48kHz / 512、VM 計測。実機 Ryzen 5 7430U での測定はリリース前の工程で未実施）。
-- 信号チェーンの全8段が実装済みである。残るのは Windows 実機確認、JUCE ライセンス区分の決定、CI の初回確認、共通 UI 同期スクリプトへの登録、リリース工程である。
+- 破裂音抑制を動的 RBJ Low-Shelf（120Hz、倍精度）へ変更し、4次バターワース減算による低域ブーストを解消した。
+- 低域フィルタ（Mono Low / Plosive / Voiced 検出）を倍精度（`BiquadD`）化し、192kHz 時の係数精度を改善した。
+- `setStateInformation` の入力ガードと A/B スロット内パラメータのサニタイズ、`applySlotState` 時の Lookahead/Delta 一時上書き回避、プリセット適用のジェスチャー付き差分更新、エディタの A/B チラつき・`Custom` 選択防止・リサイズ時のラベルスケーリングを修正した。
+- `CMakeLists.txt`（`COPY_PLUGIN_AFTER_BUILD` オプション化、未使用フォント埋め込み削除、`VoicePerfTest` ラベル分離）、`ci.yml`（`release` の依存ジョブ追加、ブランチ名サニタイズ）、`.gitignore`、`SD-Voice.iss` を強化した。
+- **ディエッサー拡張**: `Deesser Mode`（`Peak` / `Shelf` 切替）と `Deesser Listen`（`SC Listen`：検出HPF通過音の単体試聴）を追加した。
+- **動的共鳴抑制拡張**: 3帯（350Hz / 1.8kHz / 11kHz）から 5帯（350Hz / 800Hz / 1.8kHz / 4kHz / 11kHz）へ拡張し、`Resonance Sharpness`（Q=1.0〜4.0）と `Resonance Delta`（除去された共鳴成分のみの試聴）を追加した（全35パラメータ）。
+- **性能最適化**: 検出器の `std::log10` をパワー比比較へ置換、リングバッファの `%` をビットマスク化、ハニカム装飾パスをキャッシュ、GRメーターを 0→12dB で右へ伸びる表示へ変更、Breath 検出に 15ms のドロップアウトホールドを追加した。
