@@ -2,8 +2,6 @@
 
 [日本語](README.md) | [English](README.en.md)
 
-> **v0.1.0 was released (2026-12-18).** All 8 stages of the signal chain, the A/B slots, and the editor are implemented.
-
 A 64-bit VST3 effect plugin that makes manually assembled vocals for otoMAD / YTPMV (singing voice cut into single notes and spliced together) and dialogue-matching tracks easier to hear. Its purpose is to tame sibilance and resonance peaks, make breaths and plosives less prominent, and even out level differences between segments. The specification is based on the SD-Voice specification v2 (`SD-Voice-spec-v2.md`).
 
 - **Format**: VST3 (64-bit)
@@ -12,9 +10,9 @@ A 64-bit VST3 effect plugin that makes manually assembled vocals for otoMAD / YT
 - **Version**: 0.1.0 (released 2026-12-18)
 - **License**: AGPLv3 (see LICENSE). JUCE 8 is available under AGPLv3 or a commercial license; v0.1.0 is distributed under AGPLv3. Switching to a commercial license remains a future consideration (see "License").
 
-## Implementation status
+## Features
 
-The signal chain has the following 8 stages, all implemented. Segment level equalization (RMS leveler), the A/B slots, and the editor are also implemented.
+The signal chain has the following 8 stages. Segment level equalization (RMS leveler), the A/B slots, and the editor are also implemented.
 
 1. Input gain and mono cleanup
 2. Plosive suppression
@@ -26,8 +24,6 @@ The signal chain has the following 8 stages, all implemented. Segment level equa
 8. Output gain and mix
 
 35 parameters (the 31 spec v2 parameters plus 4 extensions: `Deesser Mode`, `Deesser Listen`, `Resonance Sharpness`, `Resonance Delta`) and 7 factory presets are active. Use the A/B slots at the top (`A` / `B` and `Copy`) to compare two settings (`Deesser Lookahead`, `Deesser Delta`, `Deesser Listen`, and `Resonance Delta` are preserved across switches and presets).
-
-## Features
 
 - **Mono Low**
   - Only the Side component below `Mono Low Freq` (`40–200 Hz`, default `120 Hz`) is removed with a Linkwitz-Riley 4th-order (two cascaded 2nd-order highpasses). The Mid path is untouched, so a mono source keeps its level and tone. The default is Off, and Off is a bit-exact bypass. The (L+R)/2 summing method is not used.
@@ -90,8 +86,6 @@ The signal chain has the following 8 stages, all implemented. Segment level equa
 
 All parameters support DAW automation and project saving, except `Deesser Lookahead`, which cannot be automated. `Deesser Lookahead` and `Deesser Delta` are not overwritten by preset switching.
 
-> All 31 parameters work.
-
 | # | Parameter ID | Display name | Range / choices | Default | Description |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | `input_gain` | Input Gain | `-24.0 – +24.0 dB` | `0.0 dB` | Input gain |
@@ -144,7 +138,7 @@ Parameters not listed in the table keep their default values. `Deesser Lookahead
 
 Install it as follows.
 
-### Installation (after release)
+### Installation
 
 #### Installer (recommended)
 
@@ -197,7 +191,9 @@ sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype6-dev libgl
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-## Directory Structure
+## Notes on Specifications
+
+### Directory Structure
 
 ```text
 SD-Voice/
@@ -223,9 +219,14 @@ SD-Voice/
     └── ProcessorTest.cpp
 ```
 
+## Notes
+
+- This plugin was created with the support of generative AI. Support for environment-specific issues and feature requests may not be available. Pull requests for bug fixes are welcome.
+- The author is not responsible for any damage or problems arising from the use of this software.
+
 ## License
 
-- **Source code**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (see `LICENSE`)
+- **Source code**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (Copyright (c) 2026 🈂️行, see `LICENSE`)
 - **JUCE 8**: under the [JUCE license terms](https://juce.com/legal/juce-8-licence/). JUCE 8 is available under AGPLv3 or a commercial license; v0.1.0 is distributed under AGPLv3.
 
 The current series wording is "own code MIT, VST3 binaries built with JUCE 8 are GPLv3", but AGPLv3 is the accurate term for JUCE 8 binaries. Switching to a commercial license remains a future consideration.
