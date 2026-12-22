@@ -101,24 +101,28 @@ All parameters support DAW automation and project saving, except `Deesser Lookah
 | 11 | `deesser_max_reduction` | Deesser Max Reduction | `0.0 – 12.0 dB` | `6.0 dB` | Maximum reduction per sibilant |
 | 12 | `deesser_release` | Deesser Release | `20 – 200 ms` | `80 ms` | De-esser release time |
 | 13 | `deesser_lookahead` | Deesser Lookahead | `Off` / `3 ms` / `5 ms` | `Off` | Discrete lookahead. Not automatable. Not overwritten by presets |
-| 14 | `deesser_delta` | Deesser Delta | `Off` / `On` | `Off` | Outputs only the removed component for monitoring. Not overwritten by presets |
-| 15 | `resonance` | Resonance | `Off` / `On` | `On` | Dynamic resonance suppression on/off |
-| 16 | `resonance_low_amount` | Resonance Low Amount | `0.0 – 100.0 %` | `30.0 %` | Suppression amount for the 200–600 Hz band. Center around 350 Hz |
-| 17 | `resonance_mid_amount` | Resonance Mid Amount | `0.0 – 100.0 %` | `30.0 %` | Suppression amount for the 1–3 kHz band. Center around 1.8 kHz |
-| 18 | `resonance_high_amount` | Resonance High Amount | `0.0 – 100.0 %` | `30.0 %` | Suppression amount for the band above 9 kHz. Center around 11 kHz |
-| 19 | `resonance_threshold` | Resonance Threshold | `-30.0 – 0.0 dB` | `-12.0 dB` | Relative threshold of each band RMS against broadband RMS |
-| 20 | `resonance_max_reduction` | Resonance Max Reduction | `0.0 – 12.0 dB` | `8.0 dB` | Maximum reduction per band |
-| 21 | `resonance_release` | Resonance Release | `30 – 400 ms` | `150 ms` | Resonance suppression release time |
-| 22 | `presence` | Presence | `Off` / `On` | `On` | Presence on/off |
-| 23 | `presence_freq` | Presence Freq | `2.0 – 5.0 kHz` | `3.5 kHz` | Center frequency of the peaking EQ |
-| 24 | `presence_gain` | Presence Gain | `-6.0 – +6.0 dB` | `+2.0 dB` | Gain of the peaking EQ. Q=1.2 |
-| 25 | `leveler` | Leveler | `Off` / `On` | `On` | Segment level equalization on/off|
-| 26 | `leveler_mode` | Leveler Mode | `Vocal` / `Fast` | `Vocal` | Vocal uses a 400 ms window, Fast uses a 120 ms window|
-| 27 | `leveler_strength` | Leveler Strength | `0.0 – 100.0 %` | `30.0 %` | Equalization strength|
-| 28 | `leveler_max_correction` | Leveler Max Correction | `0.0 – 6.0 dB` | `4.0 dB` | Correction limit. Never exceeds ±6 dB|
-| 29 | `leveler_spill` | Leveler Spill | `-60.0 – -18.0 dBFS` | `-42.0 dBFS` | Activity threshold. Below it, target RMS updates stop and the previous gain is held|
-| 30 | `mix` | Mix | `0.0 – 100.0 %` | `100.0 %` | Dry / Wet mix. 0% is the dry signal only |
-| 31 | `output_gain` | Output Gain | `-24.0 – +12.0 dB` | `0.0 dB` | Output trim |
+| 14 | `deesser_mode` | Deesser Mode | `Peak` / `Shelf` | `Peak` | De-esser attenuation character (Peak: dynamic RBJ peaking, Shelf: high shelf) |
+| 15 | `deesser_delta` | Deesser Delta | `Off` / `On` | `Off` | Outputs only the removed component for monitoring. Not overwritten by presets |
+| 16 | `deesser_listen` | Deesser Listen | `Off` / `On` | `Off` | Listen directly to the detection HPF output. Excluded from presets, A/B and Custom detection |
+| 17 | `resonance` | Resonance | `Off` / `On` | `On` | Dynamic resonance suppression on/off |
+| 18 | `resonance_low_amount` | Resonance Low Amount | `0.0 – 100.0 %` | `30.0 %` | Suppression amount for the 200–600 Hz band. Center around 350 Hz |
+| 19 | `resonance_mid_amount` | Resonance Mid Amount | `0.0 – 100.0 %` | `30.0 %` | Suppression amount for the 1–3 kHz band. Center around 1.8 kHz |
+| 20 | `resonance_high_amount` | Resonance High Amount | `0.0 – 100.0 %` | `30.0 %` | Suppression amount for the band above 9 kHz. Center around 11 kHz |
+| 21 | `resonance_sharpness` | Resonance Sharpness | `1.0–4.0 Q` | `1.0 Q` | Q of the detection and reduction filters |
+| 22 | `resonance_threshold` | Resonance Threshold | `-30.0 – 0.0 dB` | `-12.0 dB` | Relative threshold of each band RMS against broadband RMS |
+| 23 | `resonance_max_reduction` | Resonance Max Reduction | `0.0 – 12.0 dB` | `8.0 dB` | Maximum reduction per band |
+| 24 | `resonance_release` | Resonance Release | `30 – 400 ms` | `150 ms` | Resonance suppression release time |
+| 25 | `resonance_delta` | Resonance Delta | `Off` / `On` | `Off` | Listen to the removed resonance only. Excluded from presets, A/B and Custom detection |
+| 26 | `presence` | Presence | `Off` / `On` | `On` | Presence on/off |
+| 27 | `presence_freq` | Presence Freq | `2.0 – 5.0 kHz` | `3.5 kHz` | Center frequency of the peaking EQ |
+| 28 | `presence_gain` | Presence Gain | `-6.0 – +6.0 dB` | `+2.0 dB` | Gain of the peaking EQ. Q=1.2 |
+| 29 | `leveler` | Leveler | `Off` / `On` | `On` | Segment level equalization on/off|
+| 30 | `leveler_mode` | Leveler Mode | `Vocal` / `Fast` | `Vocal` | Vocal uses a 400 ms window, Fast uses a 120 ms window|
+| 31 | `leveler_strength` | Leveler Strength | `0.0 – 100.0 %` | `30.0 %` | Equalization strength|
+| 32 | `leveler_max_correction` | Leveler Max Correction | `0.0 – 6.0 dB` | `4.0 dB` | Correction limit. Never exceeds ±6 dB|
+| 33 | `leveler_spill` | Leveler Spill | `-60.0 – -18.0 dBFS` | `-42.0 dBFS` | Activity threshold. Below it, target RMS updates stop and the previous gain is held|
+| 34 | `mix` | Mix | `0.0 – 100.0 %` | `100.0 %` | Dry / Wet mix. 0% is the dry signal only |
+| 35 | `output_gain` | Output Gain | `-24.0 – +12.0 dB` | `0.0 dB` | Output trim |
 
 ## Factory Presets
 
