@@ -27,6 +27,16 @@ const juce::String SDVoiceAudioProcessor::paramResonanceThreshold = "resonance_t
 const juce::String SDVoiceAudioProcessor::paramResonanceMaxReduction = "resonance_max_reduction";
 const juce::String SDVoiceAudioProcessor::paramResonanceRelease = "resonance_release";
 const juce::String SDVoiceAudioProcessor::paramResonanceDelta = "resonance_delta";
+const juce::String SDVoiceAudioProcessor::paramResBand1FreqSemitones = "resonance_band1_freq_semitones";
+const juce::String SDVoiceAudioProcessor::paramResBand1ThresholdTrim = "resonance_band1_threshold_trim";
+const juce::String SDVoiceAudioProcessor::paramResBand2FreqSemitones = "resonance_band2_freq_semitones";
+const juce::String SDVoiceAudioProcessor::paramResBand2ThresholdTrim = "resonance_band2_threshold_trim";
+const juce::String SDVoiceAudioProcessor::paramResBand3FreqSemitones = "resonance_band3_freq_semitones";
+const juce::String SDVoiceAudioProcessor::paramResBand3ThresholdTrim = "resonance_band3_threshold_trim";
+const juce::String SDVoiceAudioProcessor::paramResBand4FreqSemitones = "resonance_band4_freq_semitones";
+const juce::String SDVoiceAudioProcessor::paramResBand4ThresholdTrim = "resonance_band4_threshold_trim";
+const juce::String SDVoiceAudioProcessor::paramResBand5FreqSemitones = "resonance_band5_freq_semitones";
+const juce::String SDVoiceAudioProcessor::paramResBand5ThresholdTrim = "resonance_band5_threshold_trim";
 const juce::String SDVoiceAudioProcessor::paramPresence = "presence";
 const juce::String SDVoiceAudioProcessor::paramPresenceFreq = "presence_freq";
 const juce::String SDVoiceAudioProcessor::paramPresenceGain = "presence_gain";
@@ -118,6 +128,16 @@ SDVoiceAudioProcessor::SDVoiceAudioProcessor()
     pResonanceMaxReduction = cache (paramResonanceMaxReduction);
     pResonanceRelease = cache (paramResonanceRelease);
     pResonanceDelta = cache (paramResonanceDelta);
+    pResBand1FreqSemitones = cache (paramResBand1FreqSemitones);
+    pResBand1ThresholdTrim = cache (paramResBand1ThresholdTrim);
+    pResBand2FreqSemitones = cache (paramResBand2FreqSemitones);
+    pResBand2ThresholdTrim = cache (paramResBand2ThresholdTrim);
+    pResBand3FreqSemitones = cache (paramResBand3FreqSemitones);
+    pResBand3ThresholdTrim = cache (paramResBand3ThresholdTrim);
+    pResBand4FreqSemitones = cache (paramResBand4FreqSemitones);
+    pResBand4ThresholdTrim = cache (paramResBand4ThresholdTrim);
+    pResBand5FreqSemitones = cache (paramResBand5FreqSemitones);
+    pResBand5ThresholdTrim = cache (paramResBand5ThresholdTrim);
     pPresence = cache (paramPresence);
     pPresenceFreq = cache (paramPresenceFreq);
     pPresenceGain = cache (paramPresenceGain);
@@ -173,7 +193,7 @@ SDVoiceAudioProcessor::createParameterLayout()
     // 6-7 Breath
     params.push_back (makeBool (paramBreath, "Breath", true));
     params.push_back (makeFloat (paramBreathAmount, "Breath Amount", 0.0f, 100.0f, 20.0f, "%", 0.1f, 1));
-    // 8-14 De-esser
+    // 8-16 De-esser
     params.push_back (makeBool (paramDeesser, "Deesser", true));
     params.push_back (makeFloat (paramDeesserFreq, "Deesser Freq", 3000.0f, 12000.0f, 6500.0f, "Hz", 1.0f, 0));
     params.push_back (makeFloat (paramDeesserSensitivity, "Deesser Sensitivity", 0.0f, 100.0f, 40.0f, "%", 0.1f, 1));
@@ -188,7 +208,7 @@ SDVoiceAudioProcessor::createParameterLayout()
         juce::StringArray { "Peak", "Shelf" }, 0));
     params.push_back (makeBool (paramDeesserDelta, "Deesser Delta", false));
     params.push_back (makeBool (paramDeesserListen, "Deesser Listen", false));
-    // 15-21 Resonance (5 bands internally)
+    // 17-25 Resonance (5 bands internally)
     params.push_back (makeBool (paramResonance, "Resonance", true));
     params.push_back (makeFloat (paramResonanceLowAmount, "Resonance Low Amount", 0.0f, 100.0f, 30.0f, "%", 0.1f, 1));
     params.push_back (makeFloat (paramResonanceMidAmount, "Resonance Mid Amount", 0.0f, 100.0f, 30.0f, "%", 0.1f, 1));
@@ -210,9 +230,24 @@ SDVoiceAudioProcessor::createParameterLayout()
     params.push_back (makeFloat (paramLevelerStrength, "Leveler Strength", 0.0f, 100.0f, 30.0f, "%", 0.1f, 1));
     params.push_back (makeFloat (paramLevelerMaxCorrection, "Leveler Max Correction", 0.0f, 6.0f, 4.0f, "dB", 0.1f, 1));
     params.push_back (makeFloat (paramLevelerSpill, "Leveler Spill", -60.0f, -18.0f, -42.0f, "dBFS", 0.1f, 1));
-    // 30-31 Mix / Output Gain
+    // 34-35 Mix / Output Gain
     params.push_back (makeFloat (paramMix, "Mix", 0.0f, 100.0f, 100.0f, "%", 0.1f, 1));
     params.push_back (makeFloat (paramOutputGain, "Output Gain", -24.0f, 12.0f, 0.0f, "dB", 0.1f, 1));
+    // 36-45 Resonance Advanced (per-band fine adjustment; no
+    // editor knobs yet, see PluginProcessor.h). Appended after
+    // Output Gain so the 1-35 order (and the README table) is
+    // unchanged. Bands: 1 = 350 Hz, 2 = 800 Hz, 3 = 1800 Hz,
+    // 4 = 4000 Hz, 5 = 11000 Hz.
+    params.push_back (makeFloat (paramResBand1FreqSemitones, "Res Band 1 Freq Shift", -12.0f, 12.0f, 0.0f, "st", 0.5f, 1));
+    params.push_back (makeFloat (paramResBand1ThresholdTrim, "Res Band 1 Threshold Trim", -12.0f, 12.0f, 0.0f, "dB", 0.1f, 1));
+    params.push_back (makeFloat (paramResBand2FreqSemitones, "Res Band 2 Freq Shift", -12.0f, 12.0f, 0.0f, "st", 0.5f, 1));
+    params.push_back (makeFloat (paramResBand2ThresholdTrim, "Res Band 2 Threshold Trim", -12.0f, 12.0f, 0.0f, "dB", 0.1f, 1));
+    params.push_back (makeFloat (paramResBand3FreqSemitones, "Res Band 3 Freq Shift", -12.0f, 12.0f, 0.0f, "st", 0.5f, 1));
+    params.push_back (makeFloat (paramResBand3ThresholdTrim, "Res Band 3 Threshold Trim", -12.0f, 12.0f, 0.0f, "dB", 0.1f, 1));
+    params.push_back (makeFloat (paramResBand4FreqSemitones, "Res Band 4 Freq Shift", -12.0f, 12.0f, 0.0f, "st", 0.5f, 1));
+    params.push_back (makeFloat (paramResBand4ThresholdTrim, "Res Band 4 Threshold Trim", -12.0f, 12.0f, 0.0f, "dB", 0.1f, 1));
+    params.push_back (makeFloat (paramResBand5FreqSemitones, "Res Band 5 Freq Shift", -12.0f, 12.0f, 0.0f, "st", 0.5f, 1));
+    params.push_back (makeFloat (paramResBand5ThresholdTrim, "Res Band 5 Threshold Trim", -12.0f, 12.0f, 0.0f, "dB", 0.1f, 1));
     return { params.begin(), params.end() };
 }
 
@@ -243,6 +278,10 @@ void SDVoiceAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     breathGrDb.store (0.0f);
     for (auto& g : resGrDb)
         g.store (0.0f);
+    for (auto& g : resBandGrDb)
+        g.store (0.0f);
+    for (auto& g : resBandLevelDb)
+        g.store (-120.0f);
     levelerGainDb.store (0.0f);
 }
 
@@ -289,6 +328,16 @@ sdvoice::VoiceSettings SDVoiceAudioProcessor::buildSettings() const noexcept
     s.resonanceMaxReductionDb = plainValue (pResonanceMaxReduction);
     s.resonanceReleaseMs = plainValue (pResonanceRelease);
     s.resonanceDelta = plainValue (pResonanceDelta) > 0.5f;
+    s.resonanceFreqSemitones[0] = plainValue (pResBand1FreqSemitones);
+    s.resonanceThresholdTrimDb[0] = plainValue (pResBand1ThresholdTrim);
+    s.resonanceFreqSemitones[1] = plainValue (pResBand2FreqSemitones);
+    s.resonanceThresholdTrimDb[1] = plainValue (pResBand2ThresholdTrim);
+    s.resonanceFreqSemitones[2] = plainValue (pResBand3FreqSemitones);
+    s.resonanceThresholdTrimDb[2] = plainValue (pResBand3ThresholdTrim);
+    s.resonanceFreqSemitones[3] = plainValue (pResBand4FreqSemitones);
+    s.resonanceThresholdTrimDb[3] = plainValue (pResBand4ThresholdTrim);
+    s.resonanceFreqSemitones[4] = plainValue (pResBand5FreqSemitones);
+    s.resonanceThresholdTrimDb[4] = plainValue (pResBand5ThresholdTrim);
     s.presenceOn = plainValue (pPresence) > 0.5f;
     s.presenceFreqHz = plainValue (pPresenceFreq);
     s.presenceGainDb = plainValue (pPresenceGain);
@@ -378,6 +427,11 @@ void SDVoiceAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     breathGrDb.store (engine.getBreathGrDb());
     for (int b = 0; b < 3; ++b)
         resGrDb[static_cast<size_t> (b)].store (engine.getResonanceGrDb (b));
+    for (int b = 0; b < 5; ++b)
+    {
+        resBandGrDb[static_cast<size_t> (b)].store (engine.getResonanceBandGrDb (b));
+        resBandLevelDb[static_cast<size_t> (b)].store (engine.getResonanceBandLevelDb (b));
+    }
     levelerGainDb.store (engine.getLevelerGainDb());
 }
 
@@ -446,6 +500,10 @@ void SDVoiceAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
     breathGrDb.store (0.0f);
     for (auto& g : resGrDb)
         g.store (0.0f);
+    for (auto& g : resBandGrDb)
+        g.store (0.0f);
+    for (auto& g : resBandLevelDb)
+        g.store (-120.0f);
     levelerGainDb.store (0.0f);
 }
 
@@ -504,16 +562,35 @@ void preserveParamInTree (juce::ValueTree& state, const juce::String& id, float 
     state.addChild (paramTree, -1, nullptr);
 }
 
-void setParamWithGesture (juce::RangedAudioParameter* p, float norm)
+// Applies a batch of normalised parameter values in one gesture
+// block (audit fix 2026-12-22): begin a change gesture on every
+// changed parameter first, set all values, then end all
+// gestures. Hosts that group simultaneous gestures (REAPER)
+// record the whole preset as a single Undo step; previously each
+// parameter was its own begin/end pair and one preset was N Undo
+// steps. Hosts that do not group gestures may still show several
+// steps; verify in REAPER on the real machine.
+void applyParamsInOneGesture (juce::AudioProcessorValueTreeState& apvts,
+                              const std::vector<std::pair<juce::String, float>>& targets)
 {
-    if (p == nullptr)
-        return;
-    norm = juce::jlimit (0.0f, 1.0f, norm);
-    if (std::abs (p->getValue() - norm) <= 1e-7f)
-        return;
-    p->beginChangeGesture();
-    p->setValueNotifyingHost (norm);
-    p->endChangeGesture();
+    std::vector<std::pair<juce::RangedAudioParameter*, float>> changed;
+    changed.reserve (targets.size());
+    for (const auto& kv : targets)
+    {
+        auto* p = apvts.getParameter (kv.first);
+        if (p == nullptr)
+            continue;
+        const float norm = juce::jlimit (0.0f, 1.0f, kv.second);
+        if (std::abs (p->getValue() - norm) <= 1e-7f)
+            continue;
+        changed.emplace_back (p, norm);
+    }
+    for (const auto& kv : changed)
+        kv.first->beginChangeGesture();
+    for (const auto& kv : changed)
+        kv.first->setValueNotifyingHost (kv.second);
+    for (const auto& kv : changed)
+        kv.first->endChangeGesture();
 }
 
 void setPlain (juce::AudioProcessorValueTreeState& apvts,
@@ -567,11 +644,15 @@ juce::String SDVoiceAudioProcessor::getPresetName (int presetIndex)
 
 void SDVoiceAudioProcessor::applyPreset (juce::AudioProcessorValueTreeState& apvts, int presetIndex)
 {
-    // Build all target values first, then apply each changed
-    // parameter once with begin/endChangeGesture so host Undo
-    // does not see duplicate default spikes.
+    // Build all target values first, then apply them in one
+    // gesture block (see applyParamsInOneGesture) so a preset is
+    // one host Undo step where the host groups simultaneous
+    // gestures, and so host Undo does not see duplicate default
+    // spikes. 45 parameters minus the 4 never overwritten by a
+    // preset (Lookahead / Deesser Delta / Deesser Listen /
+    // Resonance Delta) = 41 targets.
     std::vector<std::pair<juce::String, float>> targets;
-    targets.reserve (31);
+    targets.reserve (41);
     for (auto* p : apvts.processor.getParameters())
     {
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
@@ -698,8 +779,7 @@ void SDVoiceAudioProcessor::applyPreset (juce::AudioProcessorValueTreeState& apv
             break;
     }
 
-    for (const auto& kv : targets)
-        setParamWithGesture (apvts.getParameter (kv.first), kv.second);
+    applyParamsInOneGesture (apvts, targets);
 }
 
 void SDVoiceAudioProcessor::applyPresetByIndex (int presetIndex)

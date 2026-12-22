@@ -1,4 +1,19 @@
 #include "PluginEditor.h"
+#include "BinaryData.h"
+
+SDVoiceAudioProcessorEditor::KnobLookAndFeel::KnobLookAndFeel()
+{
+    monoTypeface = juce::Typeface::createSystemTypefaceFor (
+        BinaryData::ShareTechMonoRegular_ttf, BinaryData::ShareTechMonoRegular_ttfSize);
+}
+
+juce::Font SDVoiceAudioProcessorEditor::KnobLookAndFeel::getLabelFont (juce::Label& label)
+{
+    // Knob value box: mono Y2K face, sized to the box height
+    // with the SD-series 10.5 px floor.
+    const float h = juce::jmax (10.5f, static_cast<float> (label.getHeight()) * 0.85f);
+    return juce::Font (juce::FontOptions (monoTypeface).withHeight (h));
+}
 
 void SDVoiceAudioProcessorEditor::KnobLookAndFeel::drawRotarySlider (
     juce::Graphics& g, int x, int y, int width, int height,
@@ -27,6 +42,25 @@ void SDVoiceAudioProcessorEditor::KnobLookAndFeel::drawRotarySlider (
                       sliderPosProportional,
                       slider.isMouseOverOrDragging(), slider.isMouseButtonDown(),
                       slider.isEnabled(), bipolar, bipolarCenter, renderScale);
+}
+
+SDVoiceAudioProcessorEditor::ButtonLookAndFeel::ButtonLookAndFeel()
+{
+    displayTypeface = juce::Typeface::createSystemTypefaceFor (
+        BinaryData::AudiowideRegular_ttf, BinaryData::AudiowideRegular_ttfSize);
+    monoTypeface = juce::Typeface::createSystemTypefaceFor (
+        BinaryData::ShareTechMonoRegular_ttf, BinaryData::ShareTechMonoRegular_ttfSize);
+}
+
+juce::Font SDVoiceAudioProcessorEditor::ButtonLookAndFeel::getComboBoxFont (juce::ComboBox& cb)
+{
+    return juce::Font (juce::FontOptions (monoTypeface).withHeight (
+        juce::jlimit (10.5f, 14.0f, static_cast<float> (cb.getHeight()) * 0.68f)));
+}
+
+juce::Font SDVoiceAudioProcessorEditor::ButtonLookAndFeel::getPopupMenuFont()
+{
+    return juce::Font (juce::FontOptions (monoTypeface).withHeight (13.0f));
 }
 
 void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawToggleButton (
@@ -58,7 +92,8 @@ void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawToggleButton (
         g.drawRect (bounds, sd::ui::kFrameLine);
         g.setColour (enabled ? p.textMain : p.textDisabled);
     }
-    g.setFont (juce::FontOptions (std::max (10.5f, 12.0f * sc), juce::Font::bold));
+    g.setFont (juce::Font (juce::FontOptions (displayTypeface)
+        .withHeight (std::max (10.5f, 12.0f * sc))));
     g.drawText (button.getButtonText(), bounds, juce::Justification::centred, true);
 
     if (! abSlot)
@@ -110,7 +145,8 @@ void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawButtonText (
     const auto& p = sd::ui::kPalette;
     const float sc = juce::jmax (0.75f, static_cast<float> (button.getHeight()) / 22.0f);
     g.setColour (button.isEnabled() ? p.textMain : p.textDisabled);
-    g.setFont (juce::FontOptions (std::max (10.5f, 12.0f * sc), juce::Font::bold));
+    g.setFont (juce::Font (juce::FontOptions (displayTypeface)
+        .withHeight (std::max (10.5f, 12.0f * sc))));
     g.drawText (button.getButtonText(), button.getLocalBounds(),
                 juce::Justification::centred, true);
 }
@@ -152,13 +188,14 @@ float guardedFontSize (float basePx, float sc) noexcept
 }
 
 void drawSectionHeader (juce::Graphics& g, juce::Rectangle<float> bounds,
-                        const juce::String& text, float sc, bool dimmed = false)
+                        const juce::String& text, const juce::Font& font,
+                        float sc, bool dimmed = false)
 {
     const auto& p = sd::ui::kPalette;
     g.setColour (dimmed ? p.textDisabled : p.headerBandBg);
     g.fillRect (bounds);
     g.setColour (p.textInverted);
-    g.setFont (juce::FontOptions (guardedFontSize (13.0f, sc), juce::Font::bold));
+    g.setFont (font);
     g.drawText (text, bounds.reduced (8.0f * sc, 0.0f),
                 juce::Justification::centredLeft, true);
 }
@@ -176,6 +213,16 @@ constexpr float kLevMeterW = 16.0f;
 SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor& p)
     : AudioProcessorEditor (&p), audioProcessor (p)
 {
+    // Y2K faces (SD-EQ pattern): Audiowide for display text,
+    // ShareTechMono for values and labels. The ButtonLookAndFeel
+    // is also the editor's LookAndFeel so combo boxes and popup
+    // menus inherit the mono face.
+    displayTypeface = juce::Typeface::createSystemTypefaceFor (
+        BinaryData::AudiowideRegular_ttf, BinaryData::AudiowideRegular_ttfSize);
+    monoTypeface = juce::Typeface::createSystemTypefaceFor (
+        BinaryData::ShareTechMonoRegular_ttf, BinaryData::ShareTechMonoRegular_ttfSize);
+    setLookAndFeel (&buttonLookAndFeel);
+
     setSize (720, 560);
     setResizable (true, true);
     setResizeLimits (540, 420, 1440, 1120);
@@ -370,6 +417,7 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
 SDVoiceAudioProcessorEditor::~SDVoiceAudioProcessorEditor()
 {
     stopTimer();
+    setLookAndFeel (nullptr);
     for (auto* k : { &inputGainKnob, &monoLowFreqKnob,
                      &plosiveAmountKnob, &breathAmountKnob,
                      &deesserFreqKnob, &deesserSensitivityKnob,
@@ -387,6 +435,16 @@ SDVoiceAudioProcessorEditor::~SDVoiceAudioProcessorEditor()
     abAButton.setLookAndFeel (nullptr);
     abBButton.setLookAndFeel (nullptr);
     abCopyButton.setLookAndFeel (nullptr);
+}
+
+juce::Font SDVoiceAudioProcessorEditor::displayFont (float height) const
+{
+    return juce::Font (juce::FontOptions (displayTypeface).withHeight (height));
+}
+
+juce::Font SDVoiceAudioProcessorEditor::monoFont (float height) const
+{
+    return juce::Font (juce::FontOptions (monoTypeface).withHeight (height));
 }
 
 bool SDVoiceAudioProcessorEditor::updateModuleStates()
@@ -461,8 +519,11 @@ void SDVoiceAudioProcessorEditor::timerCallback()
     updateVal (grDb, audioProcessor.getGainReductionDb());
     updateVal (plosiveGrDb, audioProcessor.getPlosiveGrDb());
     updateVal (breathGrDb, audioProcessor.getBreathGrDb());
-    for (int b = 0; b < 3; ++b)
-        updateVal (resGrDb[static_cast<size_t> (b)], audioProcessor.getResonanceGrDb (b));
+    for (int b = 0; b < 5; ++b)
+    {
+        updateVal (resBandGrDb[static_cast<size_t> (b)], audioProcessor.getResonanceBandGrDb (b));
+        updateVal (resBandLevelDb[static_cast<size_t> (b)], audioProcessor.getResonanceBandLevelDb (b));
+    }
     updateVal (levelerGainDb, audioProcessor.getLevelerGainDb());
 
     const int saved = audioProcessor.getSavedPresetIndex();
@@ -504,25 +565,27 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
     g.setColour (p.sidebarBg);
     g.fillRect (0.0f, 0.0f, sidebarW, h);
     g.setColour (p.textInverted);
-    g.setFont (juce::FontOptions (guardedFontSize (26.0f, sc), juce::Font::bold));
+    g.setFont (displayFont (guardedFontSize (26.0f, sc)));
     g.drawText ("SD-Voice", 10.0f * sc, 10.0f * sc, sidebarW - 20.0f * sc, 34.0f * sc,
                 juce::Justification::centredLeft, true);
-    g.setFont (juce::FontOptions (guardedFontSize (12.0f, sc)));
-    g.drawText ("v0.1.0", 10.0f * sc, 44.0f * sc, sidebarW - 20.0f * sc, 18.0f * sc,
+    g.setFont (monoFont (guardedFontSize (12.0f, sc)));
+    g.drawText ("v0.2.0", 10.0f * sc, 44.0f * sc, sidebarW - 20.0f * sc, 18.0f * sc,
                 juce::Justification::centredLeft, true);
     g.drawText ("SD-Audio", 10.0f * sc, 62.0f * sc, sidebarW - 20.0f * sc, 18.0f * sc,
                 juce::Justification::centredLeft, true);
 
     // Sidebar meters: In / Out levels (-40..0 dBFS), then the GR
     // meters on their dedicated 0..-12 dB scale (spec 6):
-    // de-esser, the three resonance bands, plosive and breath.
+    // de-esser, the five resonance bands, plosive and breath.
+    // Below them, the filter-bank level strip shows the per-band
+    // detector level (-60..0 dBFS) for the same 5 bands.
     auto meterBar = [&] (float y, const juce::String& label, float db, float minDb, float maxDb)
     {
         const float x = 10.0f * sc;
         const float bw = sidebarW - 20.0f * sc;
         const float bh = 10.0f * sc;
         g.setColour (p.textInverted);
-        g.setFont (juce::FontOptions (guardedFontSize (11.0f, sc)));
+        g.setFont (monoFont (guardedFontSize (11.0f, sc)));
         g.drawText (label, x, y, bw, 14.0f * sc, juce::Justification::centredLeft, true);
         g.setColour (juce::Colour (0xFF5A4636));
         g.fillRect (x, y + 15.0f * sc, bw, bh);
@@ -534,11 +597,45 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
     meterBar (140.0f * sc, "OUT", outLevelDb, -40.0f, 0.0f);
     // GR meters fill left-to-right as attenuation increases (0 dB = empty, 12 dB GR = full).
     meterBar (180.0f * sc, "DE-ESS GR", grDb, 0.0f, 12.0f);
-    meterBar (220.0f * sc, "RES LOW GR", resGrDb[0], 0.0f, 12.0f);
-    meterBar (260.0f * sc, "RES MID GR", resGrDb[1], 0.0f, 12.0f);
-    meterBar (300.0f * sc, "RES HIGH GR", resGrDb[2], 0.0f, 12.0f);
-    meterBar (340.0f * sc, "PLOSIVE GR", plosiveGrDb, 0.0f, 12.0f);
-    meterBar (380.0f * sc, "BREATH GR", breathGrDb, 0.0f, 12.0f);
+    meterBar (212.0f * sc, "RES 350 GR", resBandGrDb[0], 0.0f, 12.0f);
+    meterBar (242.0f * sc, "RES 800 GR", resBandGrDb[1], 0.0f, 12.0f);
+    meterBar (272.0f * sc, "RES 1.8K GR", resBandGrDb[2], 0.0f, 12.0f);
+    meterBar (302.0f * sc, "RES 4K GR", resBandGrDb[3], 0.0f, 12.0f);
+    meterBar (332.0f * sc, "RES 11K GR", resBandGrDb[4], 0.0f, 12.0f);
+    meterBar (368.0f * sc, "PLOSIVE GR", plosiveGrDb, 0.0f, 12.0f);
+    meterBar (398.0f * sc, "BREATH GR", breathGrDb, 0.0f, 12.0f);
+
+    // Filter-bank level strip (5 vertical bars, -60..0 dBFS):
+    // the same detector bands as the GR meters, so a band that
+    // is loud but not reducing is visible too. Base layout:
+    // title 432, bars 448..472, Hz labels 474..486; the rosette
+    // below moved to 510 to keep clearance (see resized()).
+    {
+        const float stripX = 10.0f * sc;
+        const float stripW = sidebarW - 20.0f * sc;
+        const float barTop = 448.0f * sc;
+        const float barH = 24.0f * sc;
+        const float gap = 4.0f * sc;
+        const float barW = (stripW - 4.0f * gap) / 5.0f;
+        g.setColour (p.textInverted);
+        g.setFont (monoFont (guardedFontSize (11.0f, sc)));
+        g.drawText ("RES LEVEL", stripX, 432.0f * sc, stripW, 14.0f * sc,
+                    juce::Justification::centredLeft, true);
+        static const char* kBandHz[5] = { "350", "800", "1.8k", "4k", "11k" };
+        for (int b = 0; b < 5; ++b)
+        {
+            const float bx = stripX + static_cast<float> (b) * (barW + gap);
+            g.setColour (juce::Colour (0xFF5A4636));
+            g.fillRect (bx, barTop, barW, barH);
+            const float frac = juce::jlimit (0.0f, 1.0f,
+                (resBandLevelDb[static_cast<size_t> (b)] + 60.0f) / 60.0f);
+            g.setColour (p.textInverted);
+            g.fillRect (bx, barTop + barH * (1.0f - frac), barW, barH * frac);
+            g.setFont (monoFont (guardedFontSize (10.5f, sc)));
+            g.drawText (kBandHz[b], bx - 2.0f * sc, 474.0f * sc, barW + 4.0f * sc, 12.0f * sc,
+                        juce::Justification::centred, true);
+        }
+    }
 
     // Honeycomb decoration in the sidebar's free space
     // (cached in resized() so 30 Hz repaints skip path rebuild).
@@ -553,12 +650,13 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
     // Section headers.
     const float mainX = sidebarW + 8.0f * sc;
     const float mainW = w - mainX - 8.0f * sc;
-    drawSectionHeader (g, { mainX, kSectionY[0] * sc, mainW, 14.0f * sc }, "INPUT", sc);
-    drawSectionHeader (g, { mainX, kSectionY[1] * sc, mainW, 14.0f * sc }, "TRANSIENT", sc, dimTransient);
-    drawSectionHeader (g, { mainX, kSectionY[2] * sc, mainW, 14.0f * sc }, "DE-ESSER", sc, dimDeesser);
-    drawSectionHeader (g, { mainX, kSectionY[3] * sc, mainW, 14.0f * sc }, "RESONANCE", sc, dimResonance);
-    drawSectionHeader (g, { mainX, kSectionY[4] * sc, mainW, 14.0f * sc }, "TONE & LEVEL", sc, dimToneLevel);
-    drawSectionHeader (g, { mainX, kSectionY[5] * sc, mainW, 14.0f * sc }, "OUTPUT", sc);
+    const juce::Font sectionFont = displayFont (guardedFontSize (13.0f, sc));
+    drawSectionHeader (g, { mainX, kSectionY[0] * sc, mainW, 14.0f * sc }, "INPUT", sectionFont, sc);
+    drawSectionHeader (g, { mainX, kSectionY[1] * sc, mainW, 14.0f * sc }, "TRANSIENT", sectionFont, sc, dimTransient);
+    drawSectionHeader (g, { mainX, kSectionY[2] * sc, mainW, 14.0f * sc }, "DE-ESSER", sectionFont, sc, dimDeesser);
+    drawSectionHeader (g, { mainX, kSectionY[3] * sc, mainW, 14.0f * sc }, "RESONANCE", sectionFont, sc, dimResonance);
+    drawSectionHeader (g, { mainX, kSectionY[4] * sc, mainW, 14.0f * sc }, "TONE & LEVEL", sectionFont, sc, dimToneLevel);
+    drawSectionHeader (g, { mainX, kSectionY[5] * sc, mainW, 14.0f * sc }, "OUTPUT", sectionFont, sc);
 
     // Leveler bipolar correction meter (-6..0..+6 dB) in
     // TONE & LEVEL: a vertical bar whose fill grows from the
@@ -580,7 +678,7 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
             g.fillRect (mx, centreY, mw, fillH);
         g.setColour (p.textMain);
         g.fillRect (mx - 2.0f * sc, centreY - 0.75f * sc, mw + 4.0f * sc, 1.5f * sc);
-        g.setFont (juce::FontOptions (guardedFontSize (10.5f, sc)));
+        g.setFont (monoFont (guardedFontSize (10.5f, sc)));
         g.setColour (dimToneLevel ? p.textDisabled : p.textMain);
         g.drawText ("+6", mx - 10.0f * sc, my - 13.0f * sc, mw + 20.0f * sc, 12.0f * sc,
                     juce::Justification::centred, true);
@@ -594,7 +692,7 @@ void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
 
     // Knob labels.
     g.setColour (p.textMain);
-    g.setFont (juce::FontOptions (guardedFontSize (11.0f, sc)));
+    g.setFont (monoFont (guardedFontSize (11.0f, sc)));
     auto label = [&] (juce::Component& c, const juce::String& t)
     {
         g.setColour (c.isEnabled() ? p.textMain : p.textDisabled);
@@ -635,8 +733,11 @@ void SDVoiceAudioProcessorEditor::resized()
     const float sidebarW = sd::ui::kSidebarW * sc;
     rosetteFillPath.clear();
     rosetteStrokePath.clear();
+    // Rosette centre 510 (was 490): the filter-bank level strip
+    // now occupies the sidebar down to y=486, so the decoration
+    // moves down to keep clearance.
     sd::ui::addRosette7 (rosetteFillPath, rosetteStrokePath,
-                         sidebarW * 0.5f, 490.0f * sc, 13.0f * sc, 2.0f * sc);
+                         sidebarW * 0.5f, 510.0f * sc, 13.0f * sc, 2.0f * sc);
     rosetteStrokeW = sd::ui::strokeWidth (sd::ui::kLineSub, sc);
 
     layoutControls (sc);

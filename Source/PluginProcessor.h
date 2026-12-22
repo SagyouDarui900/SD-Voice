@@ -9,20 +9,22 @@
 
 // SD-Voice audio processor (stage 2c).
 //
-// All 31 spec parameters exist in the APVTS (spec 4.1) and are
-// wired into the engine: input gain, mono low, plosive, breath,
-// the de-esser parameters, the resonance parameters, the
-// presence parameters, the leveler parameters, Mix and output
-// gain.
+// All 45 parameters exist in the APVTS (spec 4.1: the 31 spec
+// parameters, the 4 stage-2b extensions and the 10 Resonance
+// Advanced fine-adjustment parameters) and are wired into the
+// engine: input gain, mono low, plosive, breath, the de-esser
+// parameters, the resonance parameters, the presence parameters,
+// the leveler parameters, Mix and output gain.
 //
 // A/B comparison slots are held by the processor (SD-EQ
 // pattern: toggleAB / copyCurrentToOtherAB), so they survive
 // the editor being closed and reopened. A/B is not a host
 // parameter. The slots cover every parameter except Deesser
-// Lookahead and Deesser Delta, which keep their current values
-// across a switch (a lookahead change would move the latency
-// and destabilise PDC during playback). Slots and the active
-// slot are part of the saved state (schemaVersion 2).
+// Lookahead, Deesser Delta, Deesser Listen and Resonance Delta,
+// which keep their current values across a switch (a lookahead
+// change would move the latency and destabilise PDC during
+// playback). Slots and the active slot are part of the saved
+// state (schemaVersion 2).
 //
 // Presets: the 7 spec presets (spec 7). Applying a preset sets
 // every listed parameter to the preset value and every unlisted
@@ -80,6 +82,16 @@ public:
     {
         return (band >= 0 && band < 3) ? resGrDb[static_cast<size_t> (band)].load(std::memory_order_relaxed) : 0.0f;
     }
+    // Individual resonance band GR (0..4) and per-band detector
+    // level in dBFS (filter-bank display) for the editor.
+    float getResonanceBandGrDb(int band) const noexcept
+    {
+        return (band >= 0 && band < 5) ? resBandGrDb[static_cast<size_t> (band)].load(std::memory_order_relaxed) : 0.0f;
+    }
+    float getResonanceBandLevelDb(int band) const noexcept
+    {
+        return (band >= 0 && band < 5) ? resBandLevelDb[static_cast<size_t> (band)].load(std::memory_order_relaxed) : -120.0f;
+    }
     // Leveler correction gain in dB (bipolar, -6..+6 display).
     float getLevelerGainDb() const noexcept { return levelerGainDb.load(std::memory_order_relaxed); }
 
@@ -131,6 +143,20 @@ public:
     static const juce::String paramResonanceMaxReduction;
     static const juce::String paramResonanceRelease;
     static const juce::String paramResonanceDelta;
+    // Resonance Advanced fine adjustment (audit fix 2026-12-22):
+    // per-band centre shift in semitones and per-band threshold
+    // trim in dB. No editor knobs yet (layout has no free row);
+    // adjustable from the host generic editor / automation.
+    static const juce::String paramResBand1FreqSemitones;
+    static const juce::String paramResBand1ThresholdTrim;
+    static const juce::String paramResBand2FreqSemitones;
+    static const juce::String paramResBand2ThresholdTrim;
+    static const juce::String paramResBand3FreqSemitones;
+    static const juce::String paramResBand3ThresholdTrim;
+    static const juce::String paramResBand4FreqSemitones;
+    static const juce::String paramResBand4ThresholdTrim;
+    static const juce::String paramResBand5FreqSemitones;
+    static const juce::String paramResBand5ThresholdTrim;
     static const juce::String paramPresence;
     static const juce::String paramPresenceFreq;
     static const juce::String paramPresenceGain;
@@ -166,7 +192,7 @@ private:
 
     // Raw parameter pointers cached once in the constructor so
     // processBlock does not repeat string-keyed APVTS lookups.
-    // All 31 parameters are cached and wired into the engine.
+    // All 45 parameters are cached and wired into the engine.
     juce::RangedAudioParameter* pInputGain = nullptr;
     juce::RangedAudioParameter* pMonoLow = nullptr;
     juce::RangedAudioParameter* pMonoLowFreq = nullptr;
@@ -192,6 +218,16 @@ private:
     juce::RangedAudioParameter* pResonanceMaxReduction = nullptr;
     juce::RangedAudioParameter* pResonanceRelease = nullptr;
     juce::RangedAudioParameter* pResonanceDelta = nullptr;
+    juce::RangedAudioParameter* pResBand1FreqSemitones = nullptr;
+    juce::RangedAudioParameter* pResBand1ThresholdTrim = nullptr;
+    juce::RangedAudioParameter* pResBand2FreqSemitones = nullptr;
+    juce::RangedAudioParameter* pResBand2ThresholdTrim = nullptr;
+    juce::RangedAudioParameter* pResBand3FreqSemitones = nullptr;
+    juce::RangedAudioParameter* pResBand3ThresholdTrim = nullptr;
+    juce::RangedAudioParameter* pResBand4FreqSemitones = nullptr;
+    juce::RangedAudioParameter* pResBand4ThresholdTrim = nullptr;
+    juce::RangedAudioParameter* pResBand5FreqSemitones = nullptr;
+    juce::RangedAudioParameter* pResBand5ThresholdTrim = nullptr;
     juce::RangedAudioParameter* pPresence = nullptr;
     juce::RangedAudioParameter* pPresenceFreq = nullptr;
     juce::RangedAudioParameter* pPresenceGain = nullptr;
@@ -234,6 +270,8 @@ private:
     std::atomic<float> plosiveGrDb { 0.0f };
     std::atomic<float> breathGrDb { 0.0f };
     std::array<std::atomic<float>, 3> resGrDb { { 0.0f, 0.0f, 0.0f } };
+    std::array<std::atomic<float>, 5> resBandGrDb { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
+    std::array<std::atomic<float>, 5> resBandLevelDb { { -120.0f, -120.0f, -120.0f, -120.0f, -120.0f } };
     std::atomic<float> levelerGainDb { 0.0f };
 
     // A/B slot snapshots (APVTS state copies) and the active

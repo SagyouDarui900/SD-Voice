@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Voice VERSION 0.1.0 LANGUAGES C CXX)
+project(SD-Voice VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,7 +18,7 @@ option(SD_VOICE_COPY_AFTER_BUILD "Copy VST3 plugin after build" OFF)
 
 juce_add_plugin(SD-Voice
     COMPANY_NAME "SD-Audio"
-    VERSION 0.1.0
+    VERSION 0.2.0
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -31,9 +31,13 @@ juce_add_plugin(SD-Voice
     PRODUCT_NAME "SD-Voice"
 )
 
-# Note: Audiowide / ShareTechMono fonts are not currently loaded by the
-# editor, so they are not embedded here (re-enable together with OFL.txt
-# if custom typefaces are added later).
+# Y2K fonts (Audiowide / ShareTechMono), embedded as BinaryData
+# and loaded by the editor (audit fix 2026-12-22; SD-EQ pattern).
+# The OFL licence texts stay in Resources/Fonts/ beside the TTFs.
+juce_add_binary_data(SD_Voice_Assets SOURCES
+    Resources/Fonts/Audiowide-Regular.ttf
+    Resources/Fonts/ShareTechMono-Regular.ttf
+)
 
 target_sources(SD-Voice PRIVATE
     Source/PluginProcessor.h
@@ -55,6 +59,7 @@ if (MSVC)
 endif()
 
 target_link_libraries(SD-Voice PRIVATE
+    SD_Voice_Assets
     juce::juce_audio_utils
     juce::juce_audio_processors
     juce::juce_dsp
@@ -126,6 +131,7 @@ endif()
 
 target_link_libraries(ProcessorTest
     PRIVATE
+        SD_Voice_Assets
         juce::juce_audio_utils
         juce::juce_audio_processors
         juce::juce_dsp

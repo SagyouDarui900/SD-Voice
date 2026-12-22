@@ -6,11 +6,16 @@
 #include <array>
 #include <memory>
 
-// Stage-2c editor: all 31 parameters in the 6 spec sections
+// Stage-2c editor: all 45 parameters in the 6 spec sections
 // (INPUT, TRANSIENT, DE-ESSER, RESONANCE, TONE & LEVEL, OUTPUT),
 // preset selection and A/B comparison at the top, GR meters in
 // the sidebar (0..-12 dB) plus the leveler's bipolar correction
-// meter (-6..0..+6 dB) in TONE & LEVEL.
+// meter (-6..0..+6 dB) in TONE & LEVEL. The 10 Resonance
+// Advanced parameters have no editor knobs (layout has no free
+// row); they are adjustable from the host generic editor.
+// Y2K fonts (Audiowide / ShareTechMono, embedded as BinaryData)
+// are used for the drawn text, buttons, combo boxes and knob
+// value boxes (audit fix 2026-12-22).
 //
 // Off-section display: sections stay in fixed positions and
 // their controls are dimmed (disabled) while the module is off.
@@ -37,9 +42,15 @@ private:
 
     struct KnobLookAndFeel : juce::LookAndFeel_V4
     {
+        KnobLookAndFeel();
+
         void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                float sliderPosProportional, float rotaryStartAngle,
                                float rotaryEndAngle, juce::Slider&) override;
+        // Knob value boxes use the mono Y2K face (SD-EQ pattern).
+        juce::Font getLabelFont (juce::Label& label) override;
+
+        juce::Typeface::Ptr monoTypeface;
     };
     KnobLookAndFeel knobLookAndFeel;
 
@@ -51,6 +62,8 @@ private:
     // pattern, marked with the "singleAction" property).
     struct ButtonLookAndFeel : juce::LookAndFeel_V4
     {
+        ButtonLookAndFeel();
+
         void drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                bool shouldDrawButtonAsHighlighted,
                                bool shouldDrawButtonAsDown) override;
@@ -61,8 +74,20 @@ private:
         void drawButtonText (juce::Graphics& g, juce::TextButton& button,
                              bool shouldDrawButtonAsHighlighted,
                              bool shouldDrawButtonAsDown) override;
+        // Combo boxes and popup menus (inherited by the editor's
+        // children via the editor LookAndFeel) use the mono Y2K
+        // face (SD-EQ RetroLookAndFeel pattern).
+        juce::Font getComboBoxFont (juce::ComboBox& comboBox) override;
+        juce::Font getPopupMenuFont() override;
+
+        juce::Typeface::Ptr displayTypeface, monoTypeface;
     };
     ButtonLookAndFeel buttonLookAndFeel;
+
+    // Y2K typefaces for the editor's own drawn text (paint).
+    juce::Typeface::Ptr displayTypeface, monoTypeface;
+    juce::Font displayFont (float height) const;
+    juce::Font monoFont (float height) const;
 
     juce::ComboBox presetBox;
     juce::TextButton abAButton { "A" };
@@ -153,7 +178,11 @@ private:
     float grDb = 0.0f;
     float plosiveGrDb = 0.0f;
     float breathGrDb = 0.0f;
-    std::array<float, 3> resGrDb { 0.0f, 0.0f, 0.0f };
+    // Per-band resonance GR (0..4 = 350 / 800 / 1800 / 4000 /
+    // 11000 Hz) and per-band detector levels in dBFS for the
+    // filter-bank level strip.
+    std::array<float, 5> resBandGrDb { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, 5> resBandLevelDb { -120.0f, -120.0f, -120.0f, -120.0f, -120.0f };
     float levelerGainDb = 0.0f;
 
     // Section dimming (module off): header band + control enable

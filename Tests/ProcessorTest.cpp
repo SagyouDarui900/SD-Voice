@@ -5,7 +5,7 @@
 // guard after state restore, state save/restore (schemaVersion
 // 2 with A/B slots, v1 compatibility, non-finite state guard),
 // A/B slot round-trip / copy / lookahead+delta exclusion, all
-// 31 parameters' wiring, preset completeness (spec 7 tables),
+// 45 parameters' wiring, preset completeness (spec 7 tables),
 // host bypass (passthrough, delayed dry, transition without
 // stale audio or stale GR), parameter text formatting, knob
 // double-click return values, resonance / presence / leveler
@@ -785,6 +785,7 @@ struct MeterSnapshot
 {
     float gr = 0.0f, plosive = 0.0f, breath = 0.0f;
     float res[3] = { 0.0f, 0.0f, 0.0f };
+    float resBand[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     float lev = 0.0f;
     int latency = 0;
 };
@@ -797,6 +798,8 @@ MeterSnapshot metersOf (SDVoiceAudioProcessor& proc)
     m.breath = proc.getBreathGrDb();
     for (int b = 0; b < 3; ++b)
         m.res[b] = proc.getResonanceGrDb (b);
+    for (int b = 0; b < 5; ++b)
+        m.resBand[b] = proc.getResonanceBandGrDb (b);
     m.lev = proc.getLevelerGainDb();
     m.latency = proc.getLatencySamples();
     return m;
@@ -969,7 +972,7 @@ std::pair<std::vector<float>, MeterSnapshot> runWiringCase (
 
 void testAllParamsWiring()
 {
-    // Plan 3.3 test 7: every one of the 31 parameters changes
+    // Plan 3.3 test 7: every one of the 45 parameters changes
     // the output or a meter value when moved from its default.
     struct Case
     {
@@ -985,6 +988,11 @@ void testAllParamsWiring()
     auto both = [] (std::function<void (SDVoiceAudioProcessor&)> a,
                     std::function<void (SDVoiceAudioProcessor&)> b) {
         return [a, b] (SDVoiceAudioProcessor& p) { a (p); b (p); };
+    };
+    auto all3 = [] (std::function<void (SDVoiceAudioProcessor&)> a,
+                    std::function<void (SDVoiceAudioProcessor&)> b,
+                    std::function<void (SDVoiceAudioProcessor&)> c) {
+        return [a, b, c] (SDVoiceAudioProcessor& p) { a (p); b (p); c (p); };
     };
     const std::vector<Case> cases = {
         { "input_gain", 6.0f, false, Sig::Sine1k, nullptr },
@@ -1018,6 +1026,33 @@ void testAllParamsWiring()
           both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
         { "resonance_delta", 1.0f, false, Sig::Sine18k,
           both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
+        // Resonance Advanced (audit fix 2026-12-22). Frequency
+        // shifts move the band off (or onto) its centre sine, so
+        // the GR changes; the amounts are at 100% so the 8 dB cap
+        // does not mask the shift. Threshold trims are tested with
+        // the shared threshold at 0 dB: a pure sine sits at ~0 dB
+        // ratio, so the default trim gives ~0 GR and a -12 dB trim
+        // gives the cap-limited GR.
+        { "resonance_band1_freq_semitones", -12.0f, false, Sig::Sine350,
+          both (setP ("resonance_low_amount", 100.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band2_freq_semitones", -12.0f, false, Sig::Sine1k,
+          all3 (setP ("resonance_low_amount", 100.0f), setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band3_freq_semitones", 12.0f, false, Sig::Sine35k,
+          both (setP ("resonance_mid_amount", 100.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band4_freq_semitones", -12.0f, false, Sig::Sine4k,
+          all3 (setP ("resonance_mid_amount", 100.0f), setP ("resonance_high_amount", 100.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band5_freq_semitones", -12.0f, false, Sig::Sine11k,
+          both (setP ("resonance_high_amount", 100.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band1_threshold_trim", -12.0f, false, Sig::Sine350,
+          both (setP ("resonance_threshold", 0.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band2_threshold_trim", -12.0f, false, Sig::Sine1k,
+          both (setP ("resonance_threshold", 0.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band3_threshold_trim", -12.0f, false, Sig::Sine18k,
+          both (setP ("resonance_threshold", 0.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band4_threshold_trim", -12.0f, false, Sig::Sine4k,
+          both (setP ("resonance_threshold", 0.0f), setP ("deesser", 0.0f)) },
+        { "resonance_band5_threshold_trim", -12.0f, false, Sig::Sine11k,
+          both (setP ("resonance_threshold", 0.0f), setP ("deesser", 0.0f)) },
         { "presence", 0.0f, false, Sig::Sine35k, nullptr },
         { "presence_freq", 2000.0f, false, Sig::Sine35k, nullptr },
         { "presence_gain", -6.0f, false, Sig::Sine35k, nullptr },
@@ -1035,7 +1070,7 @@ void testAllParamsWiring()
         { "mix", 50.0f, false, Sig::Sine65k, nullptr },
         { "output_gain", 6.0f, false, Sig::Sine1k, nullptr },
     };
-    CHECK (cases.size() == 35);
+    CHECK (cases.size() == 45);
     for (const auto& c : cases)
     {
         auto applyAlt = [&c] (SDVoiceAudioProcessor& p) {
@@ -1057,6 +1092,8 @@ void testAllParamsWiring()
         meterDiff = std::max (meterDiff, std::abs (mb.lev - ma.lev));
         for (int b = 0; b < 3; ++b)
             meterDiff = std::max (meterDiff, std::abs (mb.res[b] - ma.res[b]));
+        for (int b = 0; b < 5; ++b)
+            meterDiff = std::max (meterDiff, std::abs (mb.resBand[b] - ma.resBand[b]));
         const bool changed = maxDiff > 1e-3f || meterDiff > 0.05f
             || mb.latency != ma.latency;
         std::cout << "wiring " << c.id << ": maxDiff=" << maxDiff
@@ -1068,7 +1105,7 @@ void testAllParamsWiring()
             std::exit (1);
         }
     }
-    std::cout << "  [OK] all 31 parameters wired\n";
+    std::cout << "  [OK] all 45 parameters wired\n";
 }
 
 void testLevelerWiring()

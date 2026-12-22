@@ -25,8 +25,12 @@
 //        at 120 Hz; identity coefficients at 0 dB GR for bit
 //        identity; unity above the band)
 //     -> breath gain (broadband gain from the online state
-//        machine; the first 50 ms of a breath segment are
-//        untreated by design, spec 5.4)
+//        machine, applied to the delayed tap so the de-esser
+//        lookahead is shared; the first ~45 ms of a breath
+//        segment are untreated — 45 ms candidate hold less
+//        the lookahead — spec 5.4 as amended by the
+//        2026-12-22 audit fix; the hold is provisional, to
+//        be confirmed by listening)
 //     -> lookahead delay line (discrete Off / 3 ms / 5 ms; the Dry
 //        tap passes through the same integer-sample delay)
 //     -> de-esser dynamic RBJ Peaking or High-Shelf EQ (gain = -GR)
@@ -199,9 +203,16 @@ inline constexpr float kPlosiveConfirmMs = 2.0f;
 // four conditions (non-voiced gate 150..1000 Hz, HF >= 4 kHz
 // energy ratio, level relative to the recent voiced peak, gentle
 // rise) plus an online state machine: attenuation starts after
-// the conditions hold for 50 ms and auto-recovers after 500 ms
-// so continuous whisper is not held down. Thresholds are
-// provisional (stage-2 plan 2.2), to be tuned by listening.
+// the conditions hold for kBreathCandidateMs and auto-recovers
+// after 500 ms so continuous whisper is not held down.
+// Thresholds are provisional (stage-2 plan 2.2), to be tuned by
+// listening.
+// Candidate hold before attenuation starts (audit fix
+// 2026-12-22: was 50 ms; 45 ms is provisional, to be confirmed
+// by listening). The lookahead delay line is shared with breath
+// gain (see process()), so the untreated interval is this hold
+// less the lookahead: 45 ms at Off, 42 ms at 3 ms, 40 ms at 5 ms.
+inline constexpr float kBreathCandidateMs = 45.0f;
 // The reduction cap is 12 dB at Amount 100% (spec 4.1); breath
 // is never silenced.
 inline constexpr float kBreathMaxReductionDb = 12.0f;
@@ -261,6 +272,14 @@ struct VoiceSettings
     float resonanceMaxReductionDb = 8.0f; // 0 .. 12 dB
     float resonanceReleaseMs = 150.0f;   // 30 .. 400 ms
     bool  resonanceDelta = false;      // Resonance delta listen (de - res)
+    // Resonance Advanced fine adjustment (audit fix 2026-12-22):
+    // per-band centre-frequency shift in semitones (-12..+12,
+    // 0 = the 350 / 800 / 1800 / 4000 / 11000 Hz defaults) and
+    // per-band threshold trim in dB (-12..+12, 0 = the shared
+    // Resonance Threshold). Both default to no change, so
+    // existing presets and saved states sound identical.
+    std::array<float, kResonanceBandCount> resonanceFreqSemitones { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, kResonanceBandCount> resonanceThresholdTrimDb { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     // Presence (chain stage 6).
     bool  presenceOn = true;
     float presenceFreqHz = 3500.0f;    // 2.0 .. 5.0 kHz
@@ -338,6 +357,11 @@ public:
         next.resonanceThresholdDb = clampFinite(s.resonanceThresholdDb, -30.0f, 0.0f, -12.0f);
         next.resonanceMaxReductionDb = clampFinite(s.resonanceMaxReductionDb, 0.0f, 12.0f, 8.0f);
         next.resonanceReleaseMs = clampFinite(s.resonanceReleaseMs, 30.0f, 400.0f, 150.0f);
+        for (size_t b = 0; b < kResonanceBandCount; ++b)
+        {
+            next.resonanceFreqSemitones[b] = clampFinite(s.resonanceFreqSemitones[b], -12.0f, 12.0f, 0.0f);
+            next.resonanceThresholdTrimDb[b] = clampFinite(s.resonanceThresholdTrimDb[b], -12.0f, 12.0f, 0.0f);
+        }
         next.presenceFreqHz = clampFinite(s.presenceFreqHz, 2000.0f, 5000.0f, 3500.0f);
         next.presenceGainDb = clampFinite(s.presenceGainDb, -6.0f, 6.0f, 2.0f);
         next.levelerMode = (s.levelerMode == 1) ? 1 : 0;
@@ -351,7 +375,8 @@ public:
             || next.deesserFreqHz != settings_.deesserFreqHz
             || next.deesserQ != settings_.deesserQ;
         const bool resQDirty = !coeffsValid_
-            || next.resonanceSharpness != settings_.resonanceSharpness;
+            || next.resonanceSharpness != settings_.resonanceSharpness
+            || next.resonanceFreqSemitones != settings_.resonanceFreqSemitones;
         const bool targetsDirty = !targetsValid_
             || next.inputGainDb != settings_.inputGainDb
             || next.outputGainDb != settings_.outputGainDb
@@ -367,6 +392,7 @@ public:
             || next.resonanceMidAmount != settings_.resonanceMidAmount
             || next.resonanceHighAmount != settings_.resonanceHighAmount
             || next.resonanceThresholdDb != settings_.resonanceThresholdDb
+            || next.resonanceThresholdTrimDb != settings_.resonanceThresholdTrimDb
             || next.resonanceMaxReductionDb != settings_.resonanceMaxReductionDb
             || next.resonanceReleaseMs != settings_.resonanceReleaseMs
             || next.presenceOn != settings_.presenceOn
@@ -458,6 +484,7 @@ public:
         resBandSq_.fill(0.0f);
         resGrDb_.fill(0.0f);
         resSmoothedGrDb_.fill(0.0f);
+        resSmoothedBandLevelDb_.fill(-120.0f);
         presCoeffsValid_ = false;
         writePos_ = 0;
         currentDelay_ = std::min(
@@ -709,15 +736,29 @@ public:
                 }
             }
 
-            // Online state machine (spec 5.4): attenuation
-            // starts only after the conditions hold for 50 ms
-            // (the first 50 ms of a breath segment are
-            // untreated; the de-esser lookahead delay line is
-            // not shared with breath detection), and
-            // auto-recovers after 500 ms of continuous candidate
-            // state so whisper is not held down. A short dropout
-            // hold (~15 ms) avoids single-sample flicker causing
-            // premature reset or whisper pumping.
+            // Online state machine (spec 5.4 as amended by the
+            // 2026-12-22 audit fix): attenuation starts after
+            // the conditions hold for 45 ms (was 50 ms; the
+            // 45 ms hold is provisional, to be confirmed by
+            // listening), and auto-recovers after 500 ms of
+            // continuous candidate state so whisper is not held
+            // down. The breath gain is applied to the delayed
+            // tap below, so the de-esser lookahead is shared and
+            // the untreated interval is the 45 ms hold less the
+            // lookahead (45 / 42 / 40 ms at Off / 3 ms / 5 ms).
+            // 45 ms is the shortest hold that keeps the
+            // no-false-trigger guard, measured with the
+            // consecutive-candidate rule below: an 80 ms sibilant
+            // is a candidate for ~40 ms of its burst plus a
+            // decaying tail, so a shorter hold falsely
+            // attenuates it. Candidate requires consecutive
+            // candidate samples: a dropout hold here would let
+            // the count survive the gaps and the tail after a
+            // short burst ends, so Candidate resets to Idle on
+            // the first non-candidate sample. The dropout hold
+            // (~15 ms) still applies in Attenuating / Recovered,
+            // where flicker must not cut an ongoing attenuation
+            // short.
             switch (breathState_)
             {
                 case BreathState::Idle:
@@ -730,7 +771,11 @@ public:
                     break;
                 case BreathState::Candidate:
                     if (!breathCandidate)
+                    {
                         breathState_ = BreathState::Idle;
+                        breathCandSamples_ = 0;
+                        breathDropSamples_ = 0;
+                    }
                     else if (++breathCandSamples_ >= breathCandThresholdSamples_)
                     {
                         breathState_ = BreathState::Attenuating;
@@ -773,9 +818,11 @@ public:
                 ? breathAttackCoeff_ : breathReleaseCoeff_;
             breathGrDb_ += (breathTarget - breathGrDb_) * (1.0f - breathCoeff);
             if (std::abs(breathGrDb_) < 1e-4f) breathGrDb_ = 0.0f;
+            // The gain value is computed here (undelayed
+            // detector timeline) but applied to the delayed tap
+            // below, so the lookahead delay is shared with
+            // breath gain (audit fix 2026-12-22).
             const float breathGain = std::exp(-breathGrDb_ * kLn10Over20);
-            yL *= breathGain;
-            yR *= breathGain;
 
             // --- De-esser detection (bank A values) ---
 
@@ -842,6 +889,17 @@ public:
             }
             writePos_ = (writePos_ + 1) & ringMask_;
 
+            // --- Breath gain (stage 3), applied to the delayed
+            // tap: the detector already ran on the undelayed
+            // signal above, so applying the gain here moves the
+            // attenuation earlier relative to the audio by the
+            // lookahead (up to 5 ms) without changing what the
+            // detector sees. With lookahead Off this is a no-op
+            // move (delay 0: the tap holds the sample just
+            // written). The Dry tap is unaffected either way.
+            xdL *= breathGain;
+            xdR *= breathGain;
+
             // --- De-esser dynamic RBJ Peaking EQ (attenuation) ---
             // Coefficients follow the GR every sample (one shared
             // computation for both channels). At 0 dB the filter
@@ -869,8 +927,10 @@ public:
             // the pre-de-esser signal would let sibilance energy
             // trigger the high band and double-process it (spec
             // 5.2). Each band's GR target is
-            //   min(max(bandRatioDb - thresholdDb, 0), capDb)
-            // with capDb = MaxReduction * Amount / 100.
+            //   min(max(bandRatioDb - thresholdDb[b], 0), capDb)
+            // with thresholdDb[b] = shared Resonance Threshold +
+            // the Advanced per-band trim, and capDb =
+            // MaxReduction * Amount / 100.
             const float resBbInstant = 0.5f * (deL * deL + deR * deR);
             resBbSq_ += (resBbInstant - resBbSq_) * rmsAlpha_;
             const bool resGateOpen = settings_.resonanceOn && resBbSq_ >= kGateMinPower;
@@ -882,11 +942,11 @@ public:
                 resBandSq_[b] += (bandInstant - resBandSq_[b]) * rmsAlpha_;
 
                 float target = 0.0f;
-                if (resGateOpen && resBandSq_[b] > resBbSq_ * resThresholdPow_)
+                if (resGateOpen && resBandSq_[b] > resBbSq_ * resThresholdPow_[b])
                 {
                     const float ratioDb = std::max(
                         10.0f * std::log10(resBandSq_[b] / resBbSq_), -120.0f);
-                    const float excess = ratioDb - resThresholdDb_;
+                    const float excess = ratioDb - resThresholdDb_[b];
                     if (excess > 0.0f)
                         target = std::min(excess, resCapDb_[b]);
                 }
@@ -1063,6 +1123,8 @@ public:
 
         smoothedGrDb_ = grDb_;
         resSmoothedGrDb_ = resGrDb_;
+        for (size_t b = 0; b < kResonanceBandCount; ++b)
+            resSmoothedBandLevelDb_[b] = 10.0f * std::log10(std::max(resBandSq_[b], 1e-12f));
         plosiveSmoothedGrDb_ = plosiveGrDb_;
         breathSmoothedGrDb_ = breathGrDb_;
         levSmoothedGainDb_ = levGainDb_;
@@ -1086,6 +1148,14 @@ public:
     {
         return (band >= 0 && band < static_cast<int>(kResonanceBandCount))
             ? resSmoothedGrDb_[static_cast<size_t>(band)] : 0.0f;
+    }
+    // Per-band detector level in dBFS (smoothed band power, for
+    // the filter-bank level display; not a GR value). -120 dB
+    // when the band is silent.
+    float getResonanceBandLevelDb(int band) const noexcept
+    {
+        return (band >= 0 && band < static_cast<int>(kResonanceBandCount))
+            ? resSmoothedBandLevelDb_[static_cast<size_t>(band)] : -120.0f;
     }
     // Leveler correction gain in dB (bipolar, -6..+6 display range).
     float getLevelerGainDb() const noexcept { return levSmoothedGainDb_; }
@@ -1393,7 +1463,7 @@ private:
             std::llround(sr * kPlosiveConfirmMs * 0.001)));
         breathAttackCoeff_ = onePoleCoeff(0.020, sr);
         breathReleaseCoeff_ = onePoleCoeff(0.100, sr);
-        breathCandThresholdSamples_ = std::max(1, static_cast<int>(std::llround(sr * 0.050)));
+        breathCandThresholdSamples_ = std::max(1, static_cast<int>(std::llround(sr * kBreathCandidateMs * 0.001)));
         breathMaxSamples_ = std::max(1, static_cast<int>(std::llround(sr * 0.500)));
         breathDropThresholdSamples_ = std::max(1, static_cast<int>(std::llround(sr * 0.015)));
         updateLevelerCoefficients();
@@ -1431,14 +1501,19 @@ private:
     }
 
     // Resonance detection bandpasses (RBJ constant-0dB-peak-gain)
-    // at the 5 fixed band centres using resonanceSharpness as Q.
+    // at the 5 band centres using resonanceSharpness as Q. The
+    // Advanced per-band semitone shift moves the centre (0 = the
+    // default centre); safeW0 clamps to just below Nyquist, so
+    // +12 st on the 11 kHz band stays valid at 44.1 kHz.
     void updateResonanceDetectionCoefficients() noexcept
     {
         const double sr = sampleRate_;
         const double q = static_cast<double>(settings_.resonanceSharpness);
         for (size_t b = 0; b < kResonanceBandCount; ++b)
         {
-            const double w0 = safeW0(kResonanceCentersHz[b], sr);
+            const double shiftedHz = static_cast<double>(kResonanceCentersHz[b])
+                * std::pow(2.0, static_cast<double>(settings_.resonanceFreqSemitones[b]) / 12.0);
+            const double w0 = safeW0(static_cast<float>(shiftedHz), sr);
             const double alpha = std::sin(w0) / (2.0 * q);
             const double cosw = std::cos(w0);
             const double a0 = 1.0 + alpha;
@@ -1560,8 +1635,15 @@ private:
         thresholdPow_ = std::pow(10.0f, thresholdDb_ / 10.0f);
         releaseCoeff_ = onePoleCoeff(settings_.deesserReleaseMs * 0.001, sampleRate_);
         resReleaseCoeff_ = onePoleCoeff(settings_.resonanceReleaseMs * 0.001, sampleRate_);
-        resThresholdDb_ = settings_.resonanceThresholdDb;
-        resThresholdPow_ = std::pow(10.0f, resThresholdDb_ / 10.0f);
+        // Per-band thresholds: the shared threshold plus the
+        // Advanced per-band trim (0 dB at default, so existing
+        // behaviour is unchanged).
+        for (size_t b = 0; b < kResonanceBandCount; ++b)
+        {
+            resThresholdDb_[b] = settings_.resonanceThresholdDb
+                + settings_.resonanceThresholdTrimDb[b];
+            resThresholdPow_[b] = std::pow(10.0f, resThresholdDb_[b] / 10.0f);
+        }
         // 5-band caps derived from the 3 user amount controls so
         // the 600-1000 Hz (800 Hz) and 3-5 kHz (4 kHz) regions are
         // covered without breaking existing 3-amount presets. Using
@@ -1607,8 +1689,10 @@ private:
     float tMix_ = 1.0f;
     float thresholdDb_ = -12.0f;
     float thresholdPow_ = 0.063095734f; // 10^(-12 / 10)
-    float resThresholdDb_ = -12.0f;
-    float resThresholdPow_ = 0.063095734f;
+    // Per-band resonance thresholds: shared threshold plus the
+    // Advanced per-band trim (0 dB at default).
+    std::array<float, kResonanceBandCount> resThresholdDb_ { -12.0f, -12.0f, -12.0f, -12.0f, -12.0f };
+    std::array<float, kResonanceBandCount> resThresholdPow_ { 0.063095734f, 0.063095734f, 0.063095734f, 0.063095734f, 0.063095734f };
     std::array<float, kResonanceBandCount> resCapDb_ { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     float tPresGainDb_ = 0.0f;
     float tPresFreq_ = 3500.0f;
@@ -1646,6 +1730,9 @@ private:
     std::array<float, kResonanceBandCount> resBandSq_ { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     std::array<float, kResonanceBandCount> resGrDb_ { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     std::array<float, kResonanceBandCount> resSmoothedGrDb_ { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    // Smoothed per-band detector levels in dBFS (filter-bank
+    // level display); -120 dB when silent.
+    std::array<float, kResonanceBandCount> resSmoothedBandLevelDb_ { -120.0f, -120.0f, -120.0f, -120.0f, -120.0f };
 
     std::array<Biquad, 2> presPeak_; // presence peaking EQ [L, R]
 
@@ -1713,9 +1800,11 @@ private:
     int breathCandSamples_ = 0;
     int breathAttenSamples_ = 0;
     int breathDropSamples_ = 0;
-    int breathCandThresholdSamples_ = 2205;
+    // 44.1 kHz values: 45 ms candidate hold, 500 ms auto-recovery,
+    // 15 ms dropout hold (llround(44100 * 0.015) = 662).
+    int breathCandThresholdSamples_ = 1985;
     int breathMaxSamples_ = 22050;
-    int breathDropThresholdSamples_ = 661;
+    int breathDropThresholdSamples_ = 662;
 
     std::vector<float> delayL_;
     std::vector<float> delayR_;

@@ -7,8 +7,8 @@ A 64-bit VST3 effect plugin that makes manually assembled vocals for otoMAD / YT
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8.0.6 (C++20)
-- **Version**: 0.1.0 (released 2026-12-18)
-- **License**: AGPLv3 (see LICENSE). JUCE 8 is available under AGPLv3 or a commercial license; v0.1.0 is distributed under AGPLv3. Switching to a commercial license remains a future consideration (see "License").
+- **Version**: 0.2.0 (released 2026-12-22)
+- **License**: AGPLv3 (see LICENSE). JUCE 8 is available under AGPLv3 or a commercial license; v0.2.0 is distributed under AGPLv3. Switching to a commercial license remains a future consideration (see "License").
 
 ## Features
 
@@ -23,14 +23,14 @@ The signal chain has the following 8 stages. Segment level equalization (RMS lev
 7. Segment level equalization
 8. Output gain and mix
 
-35 parameters (the 31 spec v2 parameters plus 4 extensions: `Deesser Mode`, `Deesser Listen`, `Resonance Sharpness`, `Resonance Delta`) and 7 factory presets are active. Use the A/B slots at the top (`A` / `B` and `Copy`) to compare two settings (`Deesser Lookahead`, `Deesser Delta`, `Deesser Listen`, and `Resonance Delta` are preserved across switches and presets).
+45 parameters (the 31 spec v2 parameters plus 14 extensions: `Deesser Mode`, `Deesser Listen`, `Resonance Sharpness`, `Resonance Delta`, and the 10 Resonance Advanced parameters) and 7 factory presets are active. Use the A/B slots at the top (`A` / `B` and `Copy`) to compare two settings (`Deesser Lookahead`, `Deesser Delta`, `Deesser Listen`, and `Resonance Delta` are preserved across switches and presets).
 
 - **Mono Low**
   - Only the Side component below `Mono Low Freq` (`40–200 Hz`, default `120 Hz`) is removed with a Linkwitz-Riley 4th-order (two cascaded 2nd-order highpasses). The Mid path is untouched, so a mono source keeps its level and tone. The default is Off, and Off is a bit-exact bypass. The (L+R)/2 summing method is not used.
 - **Plosive suppression**
   - A plosive segment is detected by a combined gate: a low-frequency (20–120 Hz) energy rise, the LF−MF energy ratio (threshold 12 dB), and the LF crest factor (threshold 8 dB). Only the detected segment has its low band lowered temporarily using a dynamic double-precision RBJ low-shelf (120 Hz). The cap is set by `Plosive Amount` (`0–100%`, default `30%`, 100% gives at most 12 dB), and a 2.5 kHz component is unaffected. The reduction band edge is 120 Hz; whether 150 Hz is better is decided by ear (spec v2, section 5.5). The thresholds are provisional and tuned by ear.
 - **Breath adjustment**
-  - A breath segment is detected by four conditions: non-voiced (energy in 150–1000 Hz more than 10 dB below broadband), high-frequency (4 kHz and above) energy ratio 0.5 or more, relative level (12 dB or more below the voiced peak), and a gentle rise (fast vs slow broadband RMS ratio between −3 and +5 dB). It is lowered by broadband gain by at most −12 dB (never silenced). With zero-sample delay the duration condition lags, so the first 50 ms after detection starts is untreated, and 500 ms of continuous detection returns the gain automatically. The de-esser lookahead delay line is not shared. The Whisper preset defaults Breath Off.
+  - A breath segment is detected by four conditions: non-voiced (energy in 150–1000 Hz more than 10 dB below broadband), high-frequency (4 kHz and above) energy ratio 0.5 or more, relative level (12 dB or more below the voiced peak), and a gentle rise (fast vs slow broadband RMS ratio between −3 and +5 dB). It is lowered by broadband gain by at most −12 dB (never silenced). Attenuation starts after the detection conditions hold for 45 ms (shortened from 50 ms by the 2026-12-22 audit fix; 45 ms is provisional until confirmed by listening). The breath gain is applied after the de-esser lookahead delay line, so with lookahead the untreated interval shortens by the lookahead (Off: 45 ms, 3 ms: 42 ms, 5 ms: 40 ms). 500 ms of continuous detection returns the gain automatically. The Whisper preset defaults Breath Off.
 - **De-esser (Japanese sibilants, 3–12 kHz)**
   - It tames the sibilants of Japanese syllables (sa, shi, su, se, so, sha, shu, sho, chi, tsu). The target band is `3–12 kHz`, and the detection center frequency is adjusted with `Deesser Freq` (`3.0–12.0 kHz`, default `6.5 kHz`).
   - Detection uses the relative ratio of high-frequency RMS to broadband RMS (HF−BB), not the absolute level. Because the ratio does not change with the input level, detection sensitivity stays consistent for material mixing whispers and shouts. Detection stops when broadband RMS is below `-60 dBFS`, so hiss in the silence floor does not trigger it by mistake.
@@ -39,7 +39,7 @@ The signal chain has the following 8 stages. Segment level equalization (RMS lev
   - When `Deesser Delta` is On, the plugin outputs only the removed component (input minus processed output), so you can check that only sibilants are removed. When `Deesser` is Off, Delta is disabled and the dry signal is output. Preset switching does not overwrite it.
 - **Discrete lookahead**
   - `Deesser Lookahead` is a discrete choice of `Off` / `3 ms` / `5 ms` and cannot be automated. The default is `Off` (0 samples of latency). Latency only increases by the lookahead amount (at most 5 ms) when lookahead is used. Delay sample counts use integer arithmetic (at 44.1 kHz, 3 ms = 132 samples and 5 ms = 220 samples; at 48 kHz, 144 / 240 samples; at 96 kHz, 288 / 480 samples; at 192 kHz, 576 / 960 samples). Preset switching does not overwrite it.
-- **Dynamic resonance suppression (3 bands: 350 Hz / 1.8 kHz / about 11 kHz)**
+- **Dynamic resonance suppression (5 internal bands: 350 Hz / 800 Hz / 1.8 kHz / 4 kHz / about 11 kHz. Controls are the Low / Mid / High groups)**
   - Each band is detected by the relative ratio of band RMS to broadband RMS, and a prominent band is lowered only then, with serial dynamic RBJ peaking EQs. Detection runs on the de-esser output to avoid processing sibilance twice. The threshold is `Resonance Threshold` (`-30.0–0.0 dB`, default `-12.0 dB`), each band's cap is `Resonance Max Reduction × Amount / 100` (`Max Reduction` `0.0–12.0 dB`, default `8.0 dB`), and the release is `Resonance Release` (`30–400 ms`, default `150 ms`). Detection stops below `-60 dBFS` broadband RMS. The band above 9 kHz uses peaking by default. The center frequencies and Q=1.0 are provisional and will be tuned by ear.
   - Band reduction is verified by tests (each band reaches `-8.0 dB` at its center for a prominent input). A flat input gives `0 dB` GR.
 - **Presence (peaking EQ)**
@@ -66,7 +66,7 @@ The signal chain has the following 8 stages. Segment level equalization (RMS lev
 2. Adjust the sibilant detection center frequency with `Deesser Freq` and the detection sensitivity with `Deesser Sensitivity`.
 3. Limit the maximum reduction per sibilant with `Deesser Max Reduction`.
 4. Turn `Deesser Delta` On to listen to only the removed component and check the adjustment.
-5. Adjust each band's suppression with `Resonance Low / Mid / High Amount` and the detection threshold with `Resonance Threshold`. The RES LOW / MID / HIGH meters in the sidebar show each band's GR (0 to -12 dB).
+5. Adjust each band's suppression with `Resonance Low / Mid / High Amount` and the detection threshold with `Resonance Threshold`. Check each band's GR on the sidebar's RES 350 / 800 / 1.8K / 4K / 11K meters.
 6. Adjust how easy the voice is to hear with `Presence Freq` and `Presence Gain`.
 7. Even out segment level differences with `Leveler Mode` (Vocal / Fast), `Leveler Strength`, `Leveler Max Correction`, and `Leveler Spill`. Check the correction amount on the bipolar meter (-6 to 0 to +6 dB) on the right side of TONE & LEVEL.
 8. Switch between two settings with the `A` / `B` buttons and copy the current slot to the other with `Copy`.
@@ -84,7 +84,7 @@ The signal chain has the following 8 stages. Segment level equalization (RMS lev
 
 ## Parameters
 
-All parameters support DAW automation and project saving, except `Deesser Lookahead`, which cannot be automated. `Deesser Lookahead` and `Deesser Delta` are not overwritten by preset switching.
+All parameters support DAW automation and project saving, except `Deesser Lookahead`, which cannot be automated. `Deesser Lookahead` and `Deesser Delta` are not overwritten by preset switching. The 10 Resonance Advanced parameters (36–45) have no editor knobs; adjust them from the host generic editor or automation.
 
 | # | Parameter ID | Display name | Range / choices | Default | Description |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -123,6 +123,16 @@ All parameters support DAW automation and project saving, except `Deesser Lookah
 | 33 | `leveler_spill` | Leveler Spill | `-60.0 – -18.0 dBFS` | `-42.0 dBFS` | Activity threshold. Below it, target RMS updates stop and the previous gain is held|
 | 34 | `mix` | Mix | `0.0 – 100.0 %` | `100.0 %` | Dry / Wet mix. 0% is the dry signal only |
 | 35 | `output_gain` | Output Gain | `-24.0 – +12.0 dB` | `0.0 dB` | Output trim |
+| 36 | `resonance_band1_freq_semitones` | Res Band 1 Freq Shift | `-12.0 – +12.0 st` | `0.0 st` | Centre-frequency shift of the 350 Hz band (semitones) |
+| 37 | `resonance_band1_threshold_trim` | Res Band 1 Threshold Trim | `-12.0 – +12.0 dB` | `0.0 dB` | Threshold fine adjustment of the 350 Hz band |
+| 38 | `resonance_band2_freq_semitones` | Res Band 2 Freq Shift | `-12.0 – +12.0 st` | `0.0 st` | Centre-frequency shift of the 800 Hz band (semitones) |
+| 39 | `resonance_band2_threshold_trim` | Res Band 2 Threshold Trim | `-12.0 – +12.0 dB` | `0.0 dB` | Threshold fine adjustment of the 800 Hz band |
+| 40 | `resonance_band3_freq_semitones` | Res Band 3 Freq Shift | `-12.0 – +12.0 st` | `0.0 st` | Centre-frequency shift of the 1800 Hz band (semitones) |
+| 41 | `resonance_band3_threshold_trim` | Res Band 3 Threshold Trim | `-12.0 – +12.0 dB` | `0.0 dB` | Threshold fine adjustment of the 1800 Hz band |
+| 42 | `resonance_band4_freq_semitones` | Res Band 4 Freq Shift | `-12.0 – +12.0 st` | `0.0 st` | Centre-frequency shift of the 4000 Hz band (semitones) |
+| 43 | `resonance_band4_threshold_trim` | Res Band 4 Threshold Trim | `-12.0 – +12.0 dB` | `0.0 dB` | Threshold fine adjustment of the 4000 Hz band |
+| 44 | `resonance_band5_freq_semitones` | Res Band 5 Freq Shift | `-12.0 – +12.0 st` | `0.0 st` | Centre-frequency shift of the 11000 Hz band (semitones) |
+| 45 | `resonance_band5_threshold_trim` | Res Band 5 Threshold Trim | `-12.0 – +12.0 dB` | `0.0 dB` | Threshold fine adjustment of the 11000 Hz band |
 
 ## Factory Presets
 
@@ -146,7 +156,7 @@ Install it as follows.
 
 #### Installer (recommended)
 
-1. Download `SD-Voice-v0.1.0-win64-setup.exe` from the Releases page on GitHub and run it.
+1. Download `SD-Voice-v0.2.0-win64-setup.exe` from the Releases page on GitHub and run it.
 2. The installer places `SD-Voice.vst3` in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -156,7 +166,7 @@ Install it as follows.
 
 #### ZIP (manual placement)
 
-1. Download `SD-Voice-v0.1.0-win64-vst3.zip` from the Releases page on GitHub.
+1. Download `SD-Voice-v0.2.0-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Voice.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -225,12 +235,13 @@ SD-Voice/
 
 ## Notes
 
+- In v0.2.0, the untreated interval of breath adjustment shortens from 50 ms to 45 ms (42 ms with 3 ms lookahead, 40 ms with 5 ms). The parameter count becomes 45, but the 10 added Advanced parameters default to no change, so existing presets and saved states sound the same. The fonts (Audiowide / Share Tech Mono) and the resonance meters change in appearance.
 - This plugin was created with the support of generative AI. Support for environment-specific issues and feature requests may not be available. Pull requests for bug fixes are welcome.
 - The author is not responsible for any damage or problems arising from the use of this software.
 
 ## License
 
 - **Source code**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (Copyright (c) 2026 🈂️行, see `LICENSE`)
-- **JUCE 8**: under the [JUCE license terms](https://juce.com/legal/juce-8-licence/). JUCE 8 is available under AGPLv3 or a commercial license; v0.1.0 is distributed under AGPLv3.
+- **JUCE 8**: under the [JUCE license terms](https://juce.com/legal/juce-8-licence/). JUCE 8 is available under AGPLv3 or a commercial license; v0.2.0 is distributed under AGPLv3.
 
 The current series wording is "own code MIT, VST3 binaries built with JUCE 8 are GPLv3", but AGPLv3 is the accurate term for JUCE 8 binaries. Switching to a commercial license remains a future consideration.

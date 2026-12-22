@@ -74,7 +74,15 @@ jobs:
 
       # VST3 validation with pluginval (strictness 5, GUI tests
       # skipped: the runner is headless). A non-zero exit fails the
-      # job; the JUnit report is uploaded even on failure.
+      # job; the text logs are uploaded even on failure.
+      # NOTE (audit fix 2026-12-22): --junit-xml does not exist in
+      # pluginval 1.0.4 — it was added in 2.0.0 (pre-release as of
+      # 2026-12-22) — so the old flag was silently ignored and no
+      # reports/pluginval.xml was ever written, which made the
+      # upload step warn "no files found" on every run. Use the
+      # 1.x --output-dir log files instead; switch back to
+      # --junit-xml when the pinned pluginval is upgraded to a
+      # final 2.0.0 release.
       - name: Validate VST3 with pluginval
         shell: pwsh
         run: |
@@ -86,7 +94,7 @@ jobs:
           if (-not $exe) { throw "pluginval.exe not found in downloaded archive" }
           $vst3Path = (Get-ChildItem -Path "build" -Recurse -Directory -Filter "SD-Voice.vst3" | Select-Object -First 1).FullName
           if (-not $vst3Path) { throw "SD-Voice.vst3 not found under build/" }
-          & $exe validate --strictness-level 5 --skip-gui-tests --junit-xml reports/pluginval.xml "$vst3Path"
+          & $exe validate --strictness-level 5 --skip-gui-tests --output-dir reports "$vst3Path"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload pluginval Report
@@ -94,7 +102,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SD-Voice-pluginval
-          path: reports/pluginval.xml
+          path: reports/
 
       - name: Prepare Artifact
         shell: pwsh

@@ -1471,17 +1471,18 @@ void fillBreathSegment(std::vector<float>& l, std::vector<float>& r,
 void testBreathDetection()
 {
     // Plan 3.2 test 5: a 200 ms synthetic breath (HF-dominant,
-    // low level, 10 ms attack) is untreated for the first 50 ms
-    // (gain exactly 0 dB at 25 ms) and attenuated once the
-    // state machine engages. Timing budget, measured with the
-    // engine's own detector: the fast/slow rise ratio starts at
-    // ~12 dB (the slow envelope starts from zero) and falls
-    // below the 5 dB bound at ~52 ms into the segment, the
-    // 50 ms candidate timer then runs, and the 20 ms attack
-    // brings the GR up, so the GR passes 3 dB at ~120 ms and
-    // is ~11 dB at 150 ms. A 100 ms breath with a slow attack
-    // is therefore barely attenuated; that is a property of the
-    // spec's rise condition, to be checked by listening.
+    // low level, 10 ms attack) is untreated for the first ~45 ms
+    // of the candidate hold (gain exactly 0 dB at 25 ms) and
+    // attenuated once the state machine engages. Timing budget,
+    // measured with the engine's own detector: the fast/slow rise
+    // ratio starts at ~12 dB (the slow envelope starts from zero)
+    // and falls below the 5 dB bound at ~52 ms into the segment,
+    // the 45 ms candidate timer then runs (audit fix 2026-12-22:
+    // was 50 ms), and the 20 ms attack brings the GR up, so the
+    // GR passes 3 dB at ~100 ms and is ~11 dB at 150 ms. A 100 ms
+    // breath with a slow attack is therefore barely attenuated;
+    // that is a property of the spec's rise condition, to be
+    // checked by listening.
     sdvoice::VoiceEngine e;
     e.prepare(kSampleRate, kBlock);
     sdvoice::VoiceSettings s = transientOnlySettings();
@@ -1516,9 +1517,86 @@ void testBreathDetection()
     const double gainDb = 20.0 * std::log10(std::max(outRms, 1e-12) / inRms);
     std::cout << "breathDetection: max|out-in| in first 25ms=" << earlyDiff
               << ", GR at 150ms=" << grAt150 << " dB, window gain=" << gainDb << " dB\n";
-    CHECK(earlyDiff == 0.0f);       // first 50 ms untreated (25 ms inside it)
+    CHECK(earlyDiff == 0.0f);       // first 45 ms untreated (25 ms inside it)
     CHECK(grAt150 > 3.0f);          // attenuated by 150 ms
     CHECK(gainDb < -3.0);
+}
+
+void testBreathLeadingEdge()
+{
+    // Audit fix 2026-12-22 (P0): the candidate hold is 45 ms
+    // (was 50 ms) and the breath gain is applied to the delayed
+    // tap, so the de-esser lookahead is shared. With 5 ms
+    // lookahead the attenuation reaches the output ~40 ms after
+    // the candidate starts. Regression: on the old code the GR
+    // is still exactly 0 dB at 100 ms into the segment (candidate
+    // ~52 ms + 50 ms hold = ~102 ms); on the fixed code it is
+    // already several dB. The 25 ms check keeps the early
+    // untreated interval (the rise condition itself takes
+    // ~52 ms for this signal). 45 ms is the shortest hold that
+    // keeps the no-false-trigger guard: an 80 ms sibilant is a
+    // candidate for ~40 ms (its rise condition takes ~40 ms,
+    // measured with debug prints), so a 35 ms hold would falsely
+    // attenuate it (verified by testBreathNoFalseTrigger failing
+    // with 20 ms and 35 ms holds and passing with 45 ms).
+    sdvoice::VoiceEngine e;
+    e.prepare(kSampleRate, kBlock);
+    sdvoice::VoiceSettings s = transientOnlySettings();
+    s.breathAmount = 100.0f;
+    s.deesserLookaheadMs = 5;
+    e.setSettings(s);
+
+    std::vector<float> l(44100), r(44100); // 1 s
+    fillBreathSegment(l, r, 0.4, 0.01f, 0.010); // breath 0.2..0.4 s, 10 ms attack
+    const std::vector<float> inL = l;
+
+    const size_t start = static_cast<size_t>(0.2 * kSampleRate);
+    const size_t at25 = start + static_cast<size_t>(0.025 * kSampleRate);
+    const size_t at80 = start + static_cast<size_t>(0.080 * kSampleRate);
+    const size_t at100 = start + static_cast<size_t>(0.100 * kSampleRate);
+    float grAt25 = 0.0f, grAt80 = 0.0f, grAt100 = 0.0f;
+    bool cap25 = false, cap80 = false, cap100 = false;
+    for (size_t off = 0; off < l.size(); off += 64)
+    {
+        const int n = static_cast<int>(
+            std::min(static_cast<size_t>(64), l.size() - off));
+        e.process(l.data() + off, r.data() + off, n);
+        if (!cap25 && off + 64 >= at25)
+        {
+            grAt25 = e.getBreathGrDb();
+            cap25 = true;
+        }
+        if (!cap80 && off + 64 >= at80)
+        {
+            grAt80 = e.getBreathGrDb();
+            cap80 = true;
+        }
+        if (!cap100 && off + 64 >= at100)
+        {
+            grAt100 = e.getBreathGrDb();
+            cap100 = true;
+        }
+    }
+    // Output check (lookahead-aware): the output sample at T is
+    // the input sample at T-220 (5 ms lookahead at 44.1 kHz)
+    // times the breath gain at T. In the 88..100 ms window (T
+    // relative to the segment start) the fixed code already
+    // attenuates (gain < 1 from ~87 ms); the old code has gain
+    // exactly 1.0 until ~102 ms, so the difference is exactly 0.
+    const size_t delay = 220; // lookaheadSamplesFor(44100, 5)
+    float winDiff = 0.0f;
+    const size_t w0 = start + static_cast<size_t>(0.083 * kSampleRate) + delay;
+    const size_t w1 = start + static_cast<size_t>(0.095 * kSampleRate) + delay;
+    for (size_t i = w0; i < w1; ++i)
+        winDiff = std::max(winDiff, std::abs(l[i] - inL[i - delay]));
+    std::cout << "breathLeadingEdge: GR at 25ms=" << grAt25
+              << " dB, GR at 80ms=" << grAt80
+              << " dB, GR at 100ms=" << grAt100
+              << " dB, output diff 88..100ms=" << winDiff << "\n";
+    CHECK(grAt25 == 0.0f); // still untreated 25 ms in
+    CHECK(grAt80 == 0.0f); // still untreated 80 ms in (hold is 45 ms)
+    CHECK(grAt100 > 1.0f); // engaged well before the old ~102 ms
+    CHECK(winDiff > 1e-4f); // attenuation reaches the output early
 }
 
 void testBreathAutoRecovery()
@@ -2403,6 +2481,88 @@ void testResonance5BandSharpnessAndDelta()
     std::cout << "resonanceDelta: PASS\n";
 }
 
+void testResonanceAdvanced()
+{
+    // Audit fix 2026-12-22 (P2): per-band centre shift
+    // (semitones) and per-band threshold trim (dB). Sharpness 4.0
+    // narrows the bands so an octave shift moves the GR from the
+    // 8 dB cap to ~0 dB (at Q = 1.0 the wide bandpass would only
+    // move it by ~1 dB). Defaults (0 st / 0 dB) leave the
+    // behaviour unchanged: shift 0 multiplies the centre by
+    // exactly 1.0 and trim 0 adds exactly 0.0 dB.
+    struct ShiftCase { int band; double freq; float shiftSt; float amountBand; };
+    // amountBand: 0 = Low, 1 = Mid, 2 = High amount control.
+    for (auto c : { ShiftCase{ 0, 350.0, -12.0f, 0.0f },
+                    ShiftCase{ 2, 3500.0, 12.0f, 1.0f },
+                    ShiftCase{ 4, 11000.0, -12.0f, 2.0f } })
+    {
+        auto runGr = [&] (float shiftSt) {
+            sdvoice::VoiceEngine e;
+            e.prepare(kSampleRate, kBlock);
+            sdvoice::VoiceSettings s;
+            s.levelerOn = false;
+            s.deesserOn = false;
+            s.presenceOn = false;
+            s.resonanceLowAmount = (c.amountBand == 0.0f) ? 100.0f : 0.0f;
+            s.resonanceMidAmount = (c.amountBand == 1.0f) ? 100.0f : 0.0f;
+            s.resonanceHighAmount = (c.amountBand == 2.0f) ? 100.0f : 0.0f;
+            s.resonanceSharpness = 4.0f;
+            s.resonanceFreqSemitones[static_cast<size_t>(c.band)] = shiftSt;
+            e.setSettings(s);
+            std::vector<float> l(88200), r(88200);
+            fillSine(l, r, 0.25f, c.freq, kSampleRate);
+            processAll(e, l, r);
+            return e.getResonanceBandGrDb(c.band);
+        };
+        const float grDefault = runGr(0.0f);
+        const float grShifted = runGr(c.shiftSt);
+        std::cout << "resonanceAdvanced shift band " << c.band << " (" << c.freq
+                  << "Hz, " << c.shiftSt << " st): GR default=" << grDefault
+                  << " dB, shifted=" << grShifted << " dB\n";
+        if (c.band == 2)
+        {
+            // Shift moves the 1800 Hz band onto the 3500 Hz sine.
+            CHECK(grDefault < 1.0f);
+            CHECK(grShifted > 7.0f);
+        }
+        else
+        {
+            // Shift moves the band off its centre sine.
+            CHECK(grDefault > 7.0f);
+            CHECK(grShifted < 1.0f);
+        }
+    }
+    // Threshold trim on band 2 (1800 Hz) with a mixed signal
+    // (300 Hz 0.4 + 1800 Hz 0.15): band/broadband ratio about
+    // -8 dB, so the -12 dB default threshold gives ~4 dB GR,
+    // a -12 dB trim gives the 8 dB cap, and a +12 dB trim gives 0.
+    auto runTrimGr = [] (float trimDb) {
+        sdvoice::VoiceEngine e;
+        e.prepare(kSampleRate, kBlock);
+        sdvoice::VoiceSettings s;
+        s.levelerOn = false;
+        s.deesserOn = false;
+        s.presenceOn = false;
+        s.resonanceLowAmount = 0.0f;
+        s.resonanceMidAmount = 100.0f;
+        s.resonanceHighAmount = 0.0f;
+        s.resonanceThresholdTrimDb[2] = trimDb;
+        e.setSettings(s);
+        std::vector<float> l(88200), r(88200);
+        fillSineSum(l, r, { { 300.0, 0.4f }, { 1800.0, 0.15f } }, kSampleRate);
+        processAll(e, l, r);
+        return e.getResonanceBandGrDb(2);
+    };
+    const float grTrim0 = runTrimGr(0.0f);
+    const float grTrimMinus = runTrimGr(-12.0f);
+    const float grTrimPlus = runTrimGr(12.0f);
+    std::cout << "resonanceAdvanced trim band 2: GR trim 0=" << grTrim0
+              << " dB, -12dB=" << grTrimMinus << " dB, +12dB=" << grTrimPlus << " dB\n";
+    CHECK(grTrim0 > 1.0f && grTrim0 < 6.0f);
+    CHECK(grTrimMinus > 7.0f);
+    CHECK(grTrimPlus < 0.5f);
+}
+
 } // namespace
 
 int main()
@@ -2445,6 +2605,7 @@ int main()
     testPlosiveLowAttenuation();
     testPlosiveBitIdentity();
     testBreathDetection();
+    testBreathLeadingEdge();
     testBreathAutoRecovery();
     testBreathNoFalseTrigger();
     testBreathCap();
@@ -2462,6 +2623,7 @@ int main()
     testLevelerLatency192kAllOn();
     testDeesserShelfAndListen();
     testResonance5BandSharpnessAndDelta();
+    testResonanceAdvanced();
     std::cout << "VoiceEngineTest: ALL CHECKS PASSED\n";
     return 0;
 }

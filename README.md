@@ -7,8 +7,8 @@
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8.0.6 (C++20)
-- **バージョン**: 0.1.0（2026-12-18 リリース）
-- **ライセンス**: AGPLv3（`LICENSE` を参照）。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.1.0 は AGPLv3 のまま配布します。商用ライセンスへの変更は今後の検討事項です（「ライセンス」を参照）。
+- **バージョン**: 0.2.0（2026-12-22 リリース）
+- **ライセンス**: AGPLv3（`LICENSE` を参照）。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.2.0 は AGPLv3 のまま配布します。商用ライセンスへの変更は今後の検討事項です（「ライセンス」を参照）。
 
 ## 主な機能
 
@@ -23,14 +23,14 @@
 7. 区間音量の均一化
 8. 出力ゲインとミックス
 
-パラメータ一覧（35 個：仕様書 v2 の 31 個＋拡張 4 個）とプリセット一覧（7 個）が定義されています。すべて動作します。A/B スロット（画面上部の A / B ボタンと Copy ボタン）で 2 つの設定を切り替えて比較できます（`Deesser Lookahead`、`Deesser Delta`、`Deesser Listen`、`Resonance Delta` は A/B 切替・プリセット切替で変わりません）。
+パラメータ一覧（45 個：仕様書 v2 の 31 個＋拡張 14 個）とプリセット一覧（7 個）が定義されています。すべて動作します。A/B スロット（画面上部の A / B ボタンと Copy ボタン）で 2 つの設定を切り替えて比較できます（`Deesser Lookahead`、`Deesser Delta`、`Deesser Listen`、`Resonance Delta` は A/B 切替・プリセット切替で変わりません）。
 
 - **モノラル整理（Mono Low）**
   - `Mono Low Freq`（`40〜200Hz`、初期値 `120Hz`）より下の Side 成分だけを、Linkwitz-Riley 4 次（2 次ハイパス 2 段縦続）で除去します。Mid はそのまま通るため、モノラル素材の音量と音色は変わりません。既定は Off で、Off 時はビット一致で完全バイパスします。ステレオ素材を (L+R)/2 で合算する方式は使っていません。
 - **破裂音の抑制（Plosive）**
   - 低域（20〜120Hz）のエネルギー上昇、LF−MF エネルギー比（しきい値 12dB）、LF クレストファクタ（しきい値 8dB）の複合ゲートで破裂音区間を検出し、検出区間だけ動的 RBJ Low-Shelf（120Hz、倍精度）で低域を一時的に下げます。低減量の上限は `Plosive Amount`（`0〜100%`、初期値 `30%`、100% で最大 12dB）で制限します。2.5kHz の成分には影響しません。低減帯域上限は 120Hz であり、150Hz かどうかは聴感で決定します（仕様書 v2 第5.5節）。しきい値は聴感で調整する仮の値です。
 - **ブレス調整（Breath）**
-  - 非有声（150〜1000Hz 帯のエネルギーが広帯域より 10dB 以上小さい）、高域（4kHz 以上）エネルギー比 0.5 以上、相対レベル（有声ピークより 12dB 以上小さい）、緩やかな立ち上がり（速い RMS と遅い RMS の比が −3〜+5dB）の 4 条件でブレス区間を検出し、広帯域ゲインで最大 −12dB まで下げます（無音にはしません）。0 サンプル遅延では持続長条件の判定に遅れが伴い、検出開始から最初の 50ms は無処理であり、500ms の連続検出で自動復帰します。ディエッサーのルックアヘッド遅延線は共有しません。Whisper プリセットでは既定 Off です。
+  - 非有声（150〜1000Hz 帯のエネルギーが広帯域より 10dB 以上小さい）、高域（4kHz 以上）エネルギー比 0.5 以上、相対レベル（有声ピークより 12dB 以上小さい）、緩やかな立ち上がり（速い RMS と遅い RMS の比が −3〜+5dB）の 4 条件でブレス区間を検出し、広帯域ゲインで最大 −12dB まで下げます（無音にはしません）。検出条件が 45ms 続くと減衰を開始します（2026-12-22 の監査修正で 50ms から短縮。45ms は聴感で確認する仮の値です）。ブレスの減衰はディエッサーのルックアヘッド遅延線の後段にかけるため、ルックアヘッドを使う場合は無処理区間がその分だけ短くなります（Off: 45ms、3ms: 42ms、5ms: 40ms）。500ms の連続検出で自動復帰します。Whisper プリセットでは既定 Off です。
 - **ディエッサー（日本語のサ行 3〜12kHz）**
   - サ行（サ・シ・ス・セ・ソ、シャ・シュ・ショ、チ・ツ）の歯擦音を抑えます。対象帯域は `3〜12kHz` で、検出中心周波数は `Deesser Freq`（`3.0〜12.0kHz`、初期値 `6.5kHz`）で調整します。
   - 検出は絶対レベルではなく、広帯域 RMS に対する高域 RMS の相対比（HF−BB）で行います。入力レベルに対して不変であるため、ささやき声と叫び声が混在する素材でも検出感度が揃います。広帯域 RMS が `-60dBFS` 未満では検出を止め、無音フロアのヒスノイズによる誤爆を防ぎます。
@@ -39,7 +39,7 @@
   - `Deesser Delta` を On にすると、処理信号ではなく除去成分（入力から処理後を引いたもの）を出力し、歯擦音だけが除かれているかを確認できます。`Deesser` が Off のときは無効化され、原音が出力されます。プリセット切替では上書きされません。
 - **離散ルックアヘッド**
   - `Deesser Lookahead` は `Off` / `3ms` / `5ms` の離散選択で、自動化はできません。既定値は `Off`（レイテンシ 0 サンプル）です。ルックアヘッドを使う場合だけ、ルックアヘッド分（最大 5ms）のレイテンシが増えます。遅延サンプル数は整数演算で統一します（44.1kHz では 3ms＝132 サンプル、5ms＝220 サンプル。48kHz では 144 / 240 サンプル。96kHz では 288 / 480 サンプル。192kHz では 576 / 960 サンプル）。プリセット切替では上書きされません。
-- **動的共鳴抑制（350Hz / 1.8kHz / 約 11kHz の 3 帯）**
+- **動的共鳴抑制（内部5帯：350Hz／800Hz／1.8kHz／4kHz／約11kHz。操作は Low／Mid／High の3グループ）**
   - 各帯の RMS と広帯域 RMS の比による相対検出で、帯域が突出したときだけ直列の動的 RBJ Peaking EQ で下げます。検出はディエッサー出力に対して行い、歯擦音の二重処理を避けます。しきい値は `Resonance Threshold`（`-30.0〜0.0dB`、初期値 `-12.0dB`）、各帯の上限は `Resonance Max Reduction × Amount / 100`（`Max Reduction` は `0.0〜12.0dB`、初期値 `8.0dB`）、リリースは `Resonance Release`（`30〜400ms`、初期値 `150ms`）です。広帯域 RMS が `-60dBFS` 未満では検出を止めます。9kHz 以上帯は Peaking 既定です。中心周波数と Q=1.0 は仮の値であり、聴感で調整します。
   - 帯域突出時の低減量はテストで確認済みです（各帯とも中心で `-8.0dB`）。平坦な入力では GR は `0dB` です。
 - **プレゼンス（Peaking EQ）**
@@ -66,7 +66,7 @@
 2. `Deesser Freq` で歯擦音の検出中心周波数を、`Deesser Sensitivity` で検出感度を調整します。
 3. `Deesser Max Reduction` で 1 回の歯擦音での最大低減量を制限します。
 4. `Deesser Delta` を On にして、除去成分だけを聴いて調整を確認できます。
-5. `Resonance Low / Mid / High Amount` で各帯の抑制量を、`Resonance Threshold` で検出のしきい値を調整します。サイドバーの RES LOW / MID / HIGH メーターで各帯の GR を確認できます（0〜−12dB）。
+5. `Resonance Low / Mid / High Amount` で各帯の抑制量を、`Resonance Threshold` で検出のしきい値を調整します。サイドバーの RES 350／800／1.8K／4K／11K メーターで各帯の GR を確認できます。
 6. `Presence Freq` と `Presence Gain` で声の聞き取りやすさを調整します。
 7. `Leveler Mode`（Vocal / Fast）と `Leveler Strength`、`Leveler Max Correction`、`Leveler Spill` で区間ごとの音量差を均します。補正量は TONE & LEVEL セクション右端の双極メーター（-6〜0〜+6dB）で確認できます。
 8. `A` / `B` ボタンで 2 つの設定を切り替えて比較し、`Copy` ボタンで現在の設定を相手スロットへ複製できます。
@@ -84,7 +84,7 @@
 
 ## パラメータ一覧
 
-すべてのパラメータは DAW のオートメーションおよびプロジェクト保存に対応しています。ただし `Deesser Lookahead` は自動化できません。`Deesser Lookahead` と `Deesser Delta` はプリセット切替で上書きされません。
+すべてのパラメータは DAW のオートメーションおよびプロジェクト保存に対応しています。ただし `Deesser Lookahead` は自動化できません。`Deesser Lookahead` と `Deesser Delta` はプリセット切替で上書きされません。Resonance Advanced の 10 個（36〜45）はエディタにノブがなく、ホストの汎用エディタ／オートメーションで調整します。
 
 | # | パラメータ ID | 表示名 | 範囲 / 選択肢 | 初期値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -123,6 +123,16 @@
 | 33 | `leveler_spill` | Leveler Spill | `-60.0 〜 -18.0 dBFS` | `-42.0 dBFS` | 活動しきい値。未満では目標 RMS の更新を止め、直前ゲインを Hold する |
 | 34 | `mix` | Mix | `0.0 〜 100.0 %` | `100.0 %` | Dry / Wet ミックス。0% は原音だけになる |
 | 35 | `output_gain` | Output Gain | `-24.0 〜 +12.0 dB` | `0.0 dB` | 出力トリム |
+| 36 | `resonance_band1_freq_semitones` | Res Band 1 Freq Shift | `-12.0 〜 +12.0 st` | `0.0 st` | 350Hz 帯の中心周波数の移動量（半音単位） |
+| 37 | `resonance_band1_threshold_trim` | Res Band 1 Threshold Trim | `-12.0 〜 +12.0 dB` | `0.0 dB` | 350Hz 帯のしきい値の微調整 |
+| 38 | `resonance_band2_freq_semitones` | Res Band 2 Freq Shift | `-12.0 〜 +12.0 st` | `0.0 st` | 800Hz 帯の中心周波数の移動量（半音単位） |
+| 39 | `resonance_band2_threshold_trim` | Res Band 2 Threshold Trim | `-12.0 〜 +12.0 dB` | `0.0 dB` | 800Hz 帯のしきい値の微調整 |
+| 40 | `resonance_band3_freq_semitones` | Res Band 3 Freq Shift | `-12.0 〜 +12.0 st` | `0.0 st` | 1800Hz 帯の中心周波数の移動量（半音単位） |
+| 41 | `resonance_band3_threshold_trim` | Res Band 3 Threshold Trim | `-12.0 〜 +12.0 dB` | `0.0 dB` | 1800Hz 帯のしきい値の微調整 |
+| 42 | `resonance_band4_freq_semitones` | Res Band 4 Freq Shift | `-12.0 〜 +12.0 st` | `0.0 st` | 4000Hz 帯の中心周波数の移動量（半音単位） |
+| 43 | `resonance_band4_threshold_trim` | Res Band 4 Threshold Trim | `-12.0 〜 +12.0 dB` | `0.0 dB` | 4000Hz 帯のしきい値の微調整 |
+| 44 | `resonance_band5_freq_semitones` | Res Band 5 Freq Shift | `-12.0 〜 +12.0 st` | `0.0 st` | 11000Hz 帯の中心周波数の移動量（半音単位） |
+| 45 | `resonance_band5_threshold_trim` | Res Band 5 Threshold Trim | `-12.0 〜 +12.0 dB` | `0.0 dB` | 11000Hz 帯のしきい値の微調整 |
 
 ## プリセット一覧
 
@@ -146,7 +156,7 @@
 
 #### インストーラー版（推奨）
 
-1. GitHub の Releases ページから `SD-Voice-v0.1.0-win64-setup.exe` をダウンロードして実行します。
+1. GitHub の Releases ページから `SD-Voice-v0.2.0-win64-setup.exe` をダウンロードして実行します。
 2. インストーラーが `SD-Voice.vst3` を次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -156,7 +166,7 @@
 
 #### ZIP 版（手動配置）
 
-1. GitHub の Releases ページから `SD-Voice-v0.1.0-win64-vst3.zip` をダウンロードします。
+1. GitHub の Releases ページから `SD-Voice-v0.2.0-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Voice.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -225,12 +235,13 @@ SD-Voice/
 
 ## 注意事項
 
+- v0.2.0 では、ブレス調整の無処理区間が 50ms から 45ms になります（ルックアヘッド 3ms 時は 42ms、5ms 時は 40ms）。パラメータは 45 個になりますが、追加した Advanced 10 個の初期値は無変更のため、既存プリセットと保存状態の音は変わりません。フォント（Audiowide／Share Tech Mono）と共鳴抑制のメーター表示が変わります。
 - 本プラグインは生成 AI のサポートを受けて作成されました。個別の環境依存の不具合や機能追加要望には対応できない場合があります。不具合修正等のプルリクエストは受け付けています。
 - 本ソフトウェアの使用によって生じた損害や障害について、作成者は責任を負いません。
 
 ## ライセンス
 
 - **本体ソースコード**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html)（Copyright (c) 2026 🈂️行、`LICENSE` を参照）
-- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/legal/juce-8-licence/)に準拠します。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.1.0 は AGPLv3 のまま配布します。
+- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/legal/juce-8-licence/)に準拠します。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.2.0 は AGPLv3 のまま配布します。
 
 現行シリーズの表記は「自作コード MIT、JUCE 8 でビルドした VST3 バイナリは GPLv3」ですが、JUCE 8 のバイナリについては AGPLv3 が正確です。商用ライセンスへの変更は今後の検討事項です。
