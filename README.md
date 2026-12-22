@@ -101,24 +101,28 @@
 | 11 | `deesser_max_reduction` | Deesser Max Reduction | `0.0 〜 12.0 dB` | `6.0 dB` | 1 回の歯擦音での最大低減量 |
 | 12 | `deesser_release` | Deesser Release | `20 〜 200 ms` | `80 ms` | ディエッサーのリリース時間 |
 | 13 | `deesser_lookahead` | Deesser Lookahead | `Off` / `3ms` / `5ms` | `Off` | 離散ルックアヘッド。自動化不可。プリセットで上書きしない |
-| 14 | `deesser_delta` | Deesser Delta | `Off` / `On` | `Off` | 除去成分だけを出力する試聴用。プリセットで上書きしない |
-| 15 | `resonance` | Resonance | `Off` / `On` | `On` | 動的共鳴抑制の有効・無効 |
-| 16 | `resonance_low_amount` | Resonance Low Amount | `0.0 〜 100.0 %` | `30.0 %` | 200〜600Hz 帯の抑制量。中心目安 350Hz |
-| 17 | `resonance_mid_amount` | Resonance Mid Amount | `0.0 〜 100.0 %` | `30.0 %` | 1〜3kHz 帯の抑制量。中心目安 1.8kHz |
-| 18 | `resonance_high_amount` | Resonance High Amount | `0.0 〜 100.0 %` | `30.0 %` | 9kHz 以上帯の抑制量。中心目安 11kHz 前後 |
-| 19 | `resonance_threshold` | Resonance Threshold | `-30.0 〜 0.0 dB` | `-12.0 dB` | 各帯 RMS 対広帯域 RMS の相対しきい値 |
-| 20 | `resonance_max_reduction` | Resonance Max Reduction | `0.0 〜 12.0 dB` | `8.0 dB` | 各帯の最大低減量 |
-| 21 | `resonance_release` | Resonance Release | `30 〜 400 ms` | `150 ms` | 共鳴抑制のリリース時間 |
-| 22 | `presence` | Presence | `Off` / `On` | `On` | プレゼンスの有効・無効 |
-| 23 | `presence_freq` | Presence Freq | `2.0 〜 5.0 kHz` | `3.5 kHz` | Peaking EQ の中心周波数 |
-| 24 | `presence_gain` | Presence Gain | `-6.0 〜 +6.0 dB` | `+2.0 dB` | Peaking EQ のゲイン。Q=1.2 |
-| 25 | `leveler` | Leveler | `Off` / `On` | `On` | 区間音量均一化の有効・無効 |
-| 26 | `leveler_mode` | Leveler Mode | `Vocal` / `Fast` | `Vocal` | Vocal は 400ms 窓、Fast は 120ms 窓 |
-| 27 | `leveler_strength` | Leveler Strength | `0.0 〜 100.0 %` | `30.0 %` | 均一化の強さ |
-| 28 | `leveler_max_correction` | Leveler Max Correction | `0.0 〜 6.0 dB` | `4.0 dB` | 補正量の上限。±6dB を超えない |
-| 29 | `leveler_spill` | Leveler Spill | `-60.0 〜 -18.0 dBFS` | `-42.0 dBFS` | 活動しきい値。未満では目標 RMS の更新を止め、直前ゲインを Hold する |
-| 30 | `mix` | Mix | `0.0 〜 100.0 %` | `100.0 %` | Dry / Wet ミックス。0% は原音だけになる |
-| 31 | `output_gain` | Output Gain | `-24.0 〜 +12.0 dB` | `0.0 dB` | 出力トリム |
+| 14 | `deesser_mode` | Deesser Mode | `Peak` / `Shelf` | `Peak` | ディエッサーの減衰特性（Peak: 動的 RBJ Peaking、Shelf: ハイシェルフ） |
+| 15 | `deesser_delta` | Deesser Delta | `Off` / `On` | `Off` | 除去成分だけを出力する試聴用。プリセットで上書きしない |
+| 16 | `deesser_listen` | Deesser Listen | `Off` / `On` | `Off` | 検出 HPF 出力を直接試聴する。プリセット・A/B・Custom 判定から除外 |
+| 17 | `resonance` | Resonance | `Off` / `On` | `On` | 動的共鳴抑制の有効・無効 |
+| 18 | `resonance_low_amount` | Resonance Low Amount | `0.0 〜 100.0 %` | `30.0 %` | 200〜600Hz 帯の抑制量。中心目安 350Hz |
+| 19 | `resonance_mid_amount` | Resonance Mid Amount | `0.0 〜 100.0 %` | `30.0 %` | 1〜3kHz 帯の抑制量。中心目安 1.8kHz |
+| 20 | `resonance_high_amount` | Resonance High Amount | `0.0 〜 100.0 %` | `30.0 %` | 9kHz 以上帯の抑制量。中心目安 11kHz 前後 |
+| 21 | `resonance_sharpness` | Resonance Sharpness | `1.0 〜 4.0 Q` | `1.0 Q` | 検出・減衰フィルタの Q |
+| 22 | `resonance_threshold` | Resonance Threshold | `-30.0 〜 0.0 dB` | `-12.0 dB` | 各帯 RMS 対広帯域 RMS の相対しきい値 |
+| 23 | `resonance_max_reduction` | Resonance Max Reduction | `0.0 〜 12.0 dB` | `8.0 dB` | 各帯の最大低減量 |
+| 24 | `resonance_release` | Resonance Release | `30 〜 400 ms` | `150 ms` | 共鳴抑制のリリース時間 |
+| 25 | `resonance_delta` | Resonance Delta | `Off` / `On` | `Off` | 除去した共鳴成分だけを試聴する。プリセット・A/B・Custom 判定から除外 |
+| 26 | `presence` | Presence | `Off` / `On` | `On` | プレゼンスの有効・無効 |
+| 27 | `presence_freq` | Presence Freq | `2.0 〜 5.0 kHz` | `3.5 kHz` | Peaking EQ の中心周波数 |
+| 28 | `presence_gain` | Presence Gain | `-6.0 〜 +6.0 dB` | `+2.0 dB` | Peaking EQ のゲイン。Q=1.2 |
+| 29 | `leveler` | Leveler | `Off` / `On` | `On` | 区間音量均一化の有効・無効 |
+| 30 | `leveler_mode` | Leveler Mode | `Vocal` / `Fast` | `Vocal` | Vocal は 400ms 窓、Fast は 120ms 窓 |
+| 31 | `leveler_strength` | Leveler Strength | `0.0 〜 100.0 %` | `30.0 %` | 均一化の強さ |
+| 32 | `leveler_max_correction` | Leveler Max Correction | `0.0 〜 6.0 dB` | `4.0 dB` | 補正量の上限。±6dB を超えない |
+| 33 | `leveler_spill` | Leveler Spill | `-60.0 〜 -18.0 dBFS` | `-42.0 dBFS` | 活動しきい値。未満では目標 RMS の更新を止め、直前ゲインを Hold する |
+| 34 | `mix` | Mix | `0.0 〜 100.0 %` | `100.0 %` | Dry / Wet ミックス。0% は原音だけになる |
+| 35 | `output_gain` | Output Gain | `-24.0 〜 +12.0 dB` | `0.0 dB` | 出力トリム |
 
 ## プリセット一覧
 
