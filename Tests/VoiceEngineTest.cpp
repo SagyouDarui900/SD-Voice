@@ -50,6 +50,18 @@ float maxAbsDiff(const std::vector<float>& a, const std::vector<float>& b,
     return m;
 }
 
+// 3-group GR from the 5-band API: Low = max(bands 0, 1),
+// Mid = band 2, High = max(bands 3, 4). The old 3-band
+// getResonanceGrDb() was removed with review item 3.8-(6).
+float resGroupGr(const sdvoice::VoiceEngine& e, int group)
+{
+    if (group == 0)
+        return std::max(e.getResonanceBandGrDb(0), e.getResonanceBandGrDb(1));
+    if (group == 1)
+        return e.getResonanceBandGrDb(2);
+    return std::max(e.getResonanceBandGrDb(3), e.getResonanceBandGrDb(4));
+}
+
 void fillSine(std::vector<float>& l, std::vector<float>& r, float amp,
               double freq, double sampleRate)
 {
@@ -499,10 +511,10 @@ void testDeltaResidualPresenceOn()
     processAll(e, l, r);
     const float p = peakOf(l, r, 44100);
     std::cout << "deltaResidualPresenceOn: peak (last 1s) = " << p
-              << ", resGR mid = " << e.getResonanceGrDb(1) << " dB\n";
+              << ", resGR mid = " << resGroupGr(e, 1) << " dB\n";
     CHECK(p < 1e-5f);
     CHECK(e.getGainReductionDb() == 0.0f);
-    CHECK(e.getResonanceGrDb(1) == 0.0f);
+    CHECK(resGroupGr(e, 1) == 0.0f);
 }
 
 void testDeltaStageInternal()
@@ -681,7 +693,7 @@ void testResonanceBandAttenuation()
         fillSine(l, r, 0.25f, c.freq, kSampleRate);
         processAll(e, l, r);
         const double gainDb = componentGainDb(l, c.freq, 0.25, kSampleRate, 44100);
-        const float gr = e.getResonanceGrDb(c.band);
+        const float gr = resGroupGr(e, c.band);
         std::cout << "resonanceAttenuation " << c.name << ": GR=" << gr
                   << " dB, centre gain=" << gainDb << " dB (expected -8.0 +/- 0.5)\n";
         CHECK(gr > 7.5f);
@@ -713,10 +725,10 @@ void testResonanceLeakage()
     const double g350 = componentGainDb(l, 350.0, 0.15, kSampleRate, 44100);
     const double g1800 = componentGainDb(l, 1800.0, 0.15, kSampleRate, 44100);
     const double g11000 = componentGainDb(l, 11000.0, 0.15, kSampleRate, 44100);
-    std::cout << "resonanceLeakage: GRmid=" << e.getResonanceGrDb(1)
+    std::cout << "resonanceLeakage: GRmid=" << resGroupGr(e, 1)
               << " dB, gains 350Hz=" << g350 << " 1800Hz=" << g1800
               << " 11000Hz=" << g11000 << " dB\n";
-    CHECK(e.getResonanceGrDb(1) > 6.0f);
+    CHECK(resGroupGr(e, 1) > 6.0f);
     CHECK(g1800 < -6.0);
     CHECK(g350 > -1.0);
     CHECK(g11000 > -1.0);
@@ -764,12 +776,12 @@ void testResonanceBitIdentity()
         processAll(e, l, r);
         const float d = std::max(maxAbsDiff(l, inL, 44100), maxAbsDiff(r, inR, 44100));
         std::cout << "resonanceBitIdentity (sub-threshold): max|out-in| (last 1s) = " << d
-                  << ", GRs=" << e.getResonanceGrDb(0) << "/" << e.getResonanceGrDb(1)
-                  << "/" << e.getResonanceGrDb(2) << "\n";
+                  << ", GRs=" << resGroupGr(e, 0) << "/" << resGroupGr(e, 1)
+                  << "/" << resGroupGr(e, 2) << "\n";
         CHECK(d == 0.0f);
-        CHECK(e.getResonanceGrDb(0) == 0.0f);
-        CHECK(e.getResonanceGrDb(1) == 0.0f);
-        CHECK(e.getResonanceGrDb(2) == 0.0f);
+        CHECK(resGroupGr(e, 0) == 0.0f);
+        CHECK(resGroupGr(e, 1) == 0.0f);
+        CHECK(resGroupGr(e, 2) == 0.0f);
     }
 }
 
@@ -796,7 +808,7 @@ void testResonanceRelative()
         for (auto& v : l) v *= scale;
         for (auto& v : r) v *= scale;
         processAll(e, l, r);
-        return e.getResonanceGrDb(1);
+        return resGroupGr(e, 1);
     };
     const float baseRms = std::sqrt((0.4f * 0.4f + 0.15f * 0.15f) / 2.0f); // 0.3021
     const float grWhisper = grForScale(0.0251f / baseRms);
@@ -831,7 +843,7 @@ void testResonanceRelease()
     std::vector<float> l(44100), r(44100);
     fillSine(l, r, 0.25f, 1800.0, kSampleRate);
     processAll(e, l, r);
-    const float gr0 = e.getResonanceGrDb(1);
+    const float gr0 = resGroupGr(e, 1);
     CHECK(gr0 > 7.5f);
 
     std::vector<float> l2(44100), r2(44100);
@@ -841,7 +853,7 @@ void testResonanceRelease()
     for (size_t off = 0; off < l2.size(); off += 64)
     {
         e.process(l2.data() + off, r2.data() + off, 64);
-        if (e.getResonanceGrDb(1) <= target)
+        if (resGroupGr(e, 1) <= target)
         {
             crossMs = static_cast<double>(off + 64) / kSampleRate * 1000.0;
             break;
@@ -880,7 +892,7 @@ void testResonanceStereoLink()
                                   + 0.05 * std::sin(2.0 * kPi * 1800.0 * t));
     }
     processAll(e, l, r);
-    const float gr = e.getResonanceGrDb(1);
+    const float gr = resGroupGr(e, 1);
     const double rGain = componentGainDb(r, 1800.0, 0.05, kSampleRate, 44100);
     std::cout << "resonanceStereoLink: GR=" << gr << " dB, R 1800Hz gain="
               << rGain << " dB\n";
@@ -971,9 +983,9 @@ void testAllZeroBitIdentity()
     std::cout << "allZeroBitIdentity: max|out-in| (last 1s) = " << d << "\n";
     CHECK(d == 0.0f);
     CHECK(e.getGainReductionDb() == 0.0f);
-    CHECK(e.getResonanceGrDb(0) == 0.0f);
-    CHECK(e.getResonanceGrDb(1) == 0.0f);
-    CHECK(e.getResonanceGrDb(2) == 0.0f);
+    CHECK(resGroupGr(e, 0) == 0.0f);
+    CHECK(resGroupGr(e, 1) == 0.0f);
+    CHECK(resGroupGr(e, 2) == 0.0f);
     CHECK(e.getPlosiveGrDb() == 0.0f);
     CHECK(e.getBreathGrDb() == 0.0f);
     CHECK(e.getLevelerGainDb() == 0.0f);
@@ -1044,7 +1056,7 @@ void testSilence()
     processAll(e, l, r);
     CHECK(peakOf(l, r) == 0.0f);
     CHECK(e.getGainReductionDb() == 0.0f);
-    CHECK(e.getResonanceGrDb(1) == 0.0f);
+    CHECK(resGroupGr(e, 1) == 0.0f);
     CHECK(e.getPlosiveGrDb() == 0.0f);
     CHECK(e.getBreathGrDb() == 0.0f);
     std::cout << "silence: zeros in -> zeros out\n";
@@ -2426,6 +2438,11 @@ void testDeesserShelfAndListen()
 void testResonance5BandSharpnessAndDelta()
 {
     // Interpolated bands (800 Hz = band 1, 4 kHz = band 3) engage with Low/Mid/High amounts.
+    // With the serial sum-cap (review 3.5-(1)) a single sine at
+    // Q = 1.0 also drives the neighbouring bands through
+    // detector leakage, so the driven band's GR is scaled below
+    // the 8 dB cap (measured 6.08 dB at 800 Hz, 6.78 dB at
+    // 4 kHz); the centre attenuation stays at the cap.
     for (auto c : { std::pair<int, double>{ 1, 800.0 }, std::pair<int, double>{ 3, 4000.0 } })
     {
         sdvoice::VoiceEngine e;
@@ -2442,8 +2459,11 @@ void testResonance5BandSharpnessAndDelta()
         fillSine(l, r, 0.25f, c.second, kSampleRate);
         processAll(e, l, r);
         const float gr = e.getResonanceBandGrDb(c.first);
-        std::cout << "resonance5Band band " << c.first << " (" << c.second << "Hz): GR=" << gr << " dB\n";
-        CHECK(gr > 7.0f);
+        const double gainDb = componentGainDb(l, c.second, 0.25, kSampleRate, 44100);
+        std::cout << "resonance5Band band " << c.first << " (" << c.second << "Hz): GR=" << gr
+                  << " dB, centre gain=" << gainDb << " dB (cap 8.0)\n";
+        CHECK(gr > 5.5f);
+        CHECK(gainDb > -8.5 && gainDb < -7.5);
     }
     // Resonance Delta outputs non-zero when engaged and exact silence at 0 GR.
     {
@@ -2563,6 +2583,75 @@ void testResonanceAdvanced()
     CHECK(grTrimPlus < 0.5f);
 }
 
+void testResonanceSumCap()
+{
+    // Review 3.5-(1): with all 5 bands driven to the cap, the
+    // serial sum at a band centre must not exceed the cap. The
+    // old code summed the 5 peaking shapes: at Q = 1.0 the
+    // exact serial sum at the 800 / 1800 Hz centres was about
+    // -12.3 / -12.4 dB for an 8 dB cap (measured in Python from
+    // the RBJ shapes). The fix scales all targets by a
+    // precomputed overlap matrix so the total stays at the cap.
+    // Each band is driven to its cap with threshold trims of
+    // -12 dB (effective threshold -24 dB, ratio about -7 dB, so
+    // the excess is ~17 dB and the target is capped at 8 dB).
+    sdvoice::VoiceEngine e;
+    e.prepare(kSampleRate, kBlock);
+    sdvoice::VoiceSettings s;
+    s.levelerOn = false;
+    s.deesserOn = false;
+    s.presenceOn = false;
+    s.resonanceLowAmount = 100.0f;
+    s.resonanceMidAmount = 100.0f;
+    s.resonanceHighAmount = 100.0f;
+    s.resonanceMaxReductionDb = 8.0f;
+    s.resonanceThresholdDb = -12.0f;
+    for (size_t b = 0; b < 5; ++b)
+        s.resonanceThresholdTrimDb[b] = -12.0f;
+    e.setSettings(s);
+
+    std::vector<float> l(88200), r(88200);
+    fillSineSum(l, r, { { 350.0, 0.15f }, { 800.0, 0.15f }, { 1800.0, 0.15f },
+                        { 4000.0, 0.15f }, { 11000.0, 0.15f } }, kSampleRate);
+    processAll(e, l, r);
+    // Engagement: every band must actually be at GR, otherwise
+    // the cap assertion below would pass vacuously.
+    for (int b = 0; b < 5; ++b)
+    {
+        const float gr = e.getResonanceBandGrDb(b);
+        std::cout << "resonanceSumCap: band " << b << " GR=" << gr << " dB\n";
+        CHECK(gr > 4.0f);
+    }
+    for (auto c : { 350.0, 800.0, 1800.0, 4000.0, 11000.0 })
+    {
+        const double gainDb = componentGainDb(l, c, 0.15, kSampleRate, 44100);
+        std::cout << "resonanceSumCap: centre " << c << " Hz gain=" << gainDb
+                  << " dB (cap 8.0 + 0.5 tolerance)\n";
+        CHECK(gainDb > -8.5);
+    }
+}
+
+void testOutputLimiterCeiling()
+{
+    // Review 3.7-(2): the output limiter is always on with a
+    // 0 dBFS threshold. Input +24 dB and output +12 dB on a
+    // 0.5 sine would peak at ~31.5 without it.
+    sdvoice::VoiceEngine e;
+    e.prepare(kSampleRate, kBlock);
+    sdvoice::VoiceSettings s;
+    s.inputGainDb = 24.0f;
+    s.outputGainDb = 12.0f;
+    e.setSettings(s);
+
+    std::vector<float> l(88200), r(88200);
+    fillSine(l, r, 0.5f, 1000.0, kSampleRate);
+    processAll(e, l, r);
+    const float p = peakOf(l, r);
+    std::cout << "outputLimiterCeiling: peak=" << p << " (must be <= 1.0, > 0.9)\n";
+    CHECK(p <= 1.0f + 1e-6f);
+    CHECK(p > 0.9f);
+}
+
 } // namespace
 
 int main()
@@ -2624,6 +2713,8 @@ int main()
     testDeesserShelfAndListen();
     testResonance5BandSharpnessAndDelta();
     testResonanceAdvanced();
+    testResonanceSumCap();
+    testOutputLimiterCeiling();
     std::cout << "VoiceEngineTest: ALL CHECKS PASSED\n";
     return 0;
 }

@@ -7,8 +7,8 @@ A 64-bit VST3 effect plugin that makes manually assembled vocals for otoMAD / YT
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8.0.6 (C++20)
-- **Version**: 0.2.0 (released 2026-12-22)
-- **License**: AGPLv3 (see LICENSE). JUCE 8 is available under AGPLv3 or a commercial license; v0.2.0 is distributed under AGPLv3. Switching to a commercial license remains a future consideration (see "License").
+- **Version**: 0.2.1 (released 2026-12-24)
+- **License**: AGPLv3 (see LICENSE). JUCE 8 is available under AGPLv3 or a commercial license; v0.2.1 is distributed under AGPLv3. Switching to a commercial license remains a future consideration (see "License").
 
 ## Features
 
@@ -42,12 +42,24 @@ The signal chain has the following 8 stages. Segment level equalization (RMS lev
 - **Dynamic resonance suppression (5 internal bands: 350 Hz / 800 Hz / 1.8 kHz / 4 kHz / about 11 kHz. Controls are the Low / Mid / High groups)**
   - Each band is detected by the relative ratio of band RMS to broadband RMS, and a prominent band is lowered only then, with serial dynamic RBJ peaking EQs. Detection runs on the de-esser output to avoid processing sibilance twice. The threshold is `Resonance Threshold` (`-30.0–0.0 dB`, default `-12.0 dB`), each band's cap is `Resonance Max Reduction × Amount / 100` (`Max Reduction` `0.0–12.0 dB`, default `8.0 dB`), and the release is `Resonance Release` (`30–400 ms`, default `150 ms`). Detection stops below `-60 dBFS` broadband RMS. The band above 9 kHz uses peaking by default. The center frequencies and Q=1.0 are provisional and will be tuned by ear.
   - Band reduction is verified by tests (each band reaches `-8.0 dB` at its center for a prominent input). A flat input gives `0 dB` GR.
+- **Deesser Mode Shelf**
+  - When `Deesser Mode` is `Shelf`, the de-esser reduction uses a high-shelf characteristic. Peak (dynamic RBJ peaking) lowers only around the detection center frequency, while Shelf lowers the whole band above the center frequency. `Deesser Freq` is used both as the detection center and the shelf corner.
+- **Deesser Listen**
+  - When `Deesser Listen` is On, the output is the detection high-pass filter output directly, so you can hear what the de-esser detects. When `Deesser` is Off, Listen is disabled and the dry signal is output. It is excluded from preset switching, A/B switching, and Custom detection.
+- **Resonance Delta**
+  - When `Resonance Delta` is On, the output is only the resonance component removed by the resonance suppression, so you can check that only resonance is removed. When `Resonance` is Off, it is disabled and the dry signal is output. It is excluded from preset switching, A/B switching, and Custom detection.
+- **Resonance Advanced**
+  - The `Resonance Advanced…` button in the OUTPUT section opens a panel for the 10 parameters: per-band center frequency shift (`Freq Shift`, -12 to +12 semitones) and threshold trim (`Threshold Trim`, -12 to +12 dB) for the 5 bands. The panel also shows each band's actual center frequency and the mapping between the 3 groups (Low / Mid / High) and the bands.
+- **How the 3 resonance groups map to the 5 bands**
+  - The 3 Amount knobs correspond to the Low (350 Hz / 800 Hz bands), Mid (1.8 kHz band), and High (4 kHz / 11 kHz bands) groups. For a group with 2 bands, the smaller (min) of the two amounts is applied. The sidebar RES meters show each of the 5 bands' GR.
+- **Resonance Sharpness**
+  - `Resonance Sharpness` (`1.0–4.0 Q`, default `1.0 Q`) is the Q of the resonance suppression detection and reduction filters. Raising Q narrows the bands and reduces overlap with neighbouring bands.
 - **Presence (peaking EQ)**
   - A static peaking EQ that makes the voice easier to hear. The center frequency is `Presence Freq` (`2.0–5.0 kHz`, default `3.5 kHz`) and the gain is `Presence Gain` (`-6.0–+6.0 dB`, default `+2.0 dB`, Q=1.2). At +4.0 dB the leakage is +0.81 dB at 7 kHz and +0.15 dB at 12 kHz, within the specification limits (7 kHz < +1.5 dB, 12 kHz < +0.5 dB).
 - **Segment level equalization (RMS leveler)**
   - Measures the stereo-linked RMS ((L²+R²)/2) after the presence stage and slowly corrects the gain toward a long-term target RMS. The correction is limited by `Leveler Max Correction` (`0.0–6.0 dB`, default `4.0 dB`) and never exceeds ±6 dB. `Leveler Mode` is Vocal (400 ms RMS window, 350 ms attack, 1.5 s release) or Fast (120 ms, 75 ms, 375 ms). Below `Leveler Spill` (`-60.0–-18.0 dBFS`, default `-42.0 dBFS`) the target update stops and the previous gain is held, so the level does not jump up after a pause. At the first active window the target is initialized to that window's RMS and the correction starts at 0 dB. The attack/release times and the target time constant (10x the window) are provisional values to be tuned by ear.
 - **A/B slots**
-  - The `A` / `B` buttons at the top switch between two setting snapshots, and `Copy` duplicates the current setting into the other slot. The slots are held by the processor, survive closing the editor, and are included in the saved state (state format schemaVersion 2; older states still load). `Deesser Lookahead` and `Deesser Delta` do not change on an A/B switch. Preset switching does not rewrite the slots.
+  - The `A` / `B` buttons at the top switch between two setting snapshots, and `Copy` duplicates the current setting into the other slot. The slots are held by the processor, survive closing the editor, and are included in the saved state (state format schemaVersion 2; older states still load). `Deesser Lookahead`, `Deesser Delta`, `Deesser Listen`, and `Resonance Delta` do not change on an A/B switch. Preset switching does not rewrite the slots.
 - **Time-domain processing only**
   - All processing is done in the time domain; no FFT is used. The latency target is 0 samples (only the de-esser lookahead adds at most 5 ms).
 
@@ -62,7 +74,7 @@ The signal chain has the following 8 stages. Segment level equalization (RMS lev
 
 ## Usage
 
-1. Select a base setting from the preset menu at the top (all stage settings are applied; `Deesser Lookahead` and `Deesser Delta` are not overwritten).
+1. Select a base setting from the preset menu at the top (all stage settings are applied; `Deesser Lookahead`, `Deesser Delta`, `Deesser Listen`, and `Resonance Delta` are not overwritten).
 2. Adjust the sibilant detection center frequency with `Deesser Freq` and the detection sensitivity with `Deesser Sensitivity`.
 3. Limit the maximum reduction per sibilant with `Deesser Max Reduction`.
 4. Turn `Deesser Delta` On to listen to only the removed component and check the adjustment.
@@ -75,16 +87,16 @@ The signal chain has the following 8 stages. Segment level equalization (RMS lev
 
 | Operation | Action |
 | :--- | :--- |
-| Drag / mouse wheel | Change a parameter value |
-| `Shift` + drag | Fine parameter adjustment (0.15x sensitivity) |
+| Drag | Change a parameter value |
+| Mouse wheel | Change a parameter value (one notch changes the value by 0.15 of the range) |
 | Double-click | Return a parameter to its default value |
-| `Alt` + click / `Shift` + double-click | Keyboard entry of a numeric value |
+| Numeric entry in the value box below a knob | Keyboard entry of a parameter value |
 | `A` / `B` buttons | Switch between two setting snapshots for comparison (no automation notification to the host) |
 | Drag the bottom-right corner of the window | Resize while keeping the aspect ratio (`720:560`) (`540×420` to `1440×1120`) |
 
 ## Parameters
 
-All parameters support DAW automation and project saving, except `Deesser Lookahead`, which cannot be automated. `Deesser Lookahead` and `Deesser Delta` are not overwritten by preset switching. The 10 Resonance Advanced parameters (36–45) have no editor knobs; adjust them from the host generic editor or automation.
+All parameters support DAW automation and project saving, except `Deesser Lookahead`, which cannot be automated. `Deesser Lookahead`, `Deesser Delta`, `Deesser Listen`, and `Resonance Delta` are not overwritten by preset switching. The 10 Resonance Advanced parameters (36–45) are adjusted in the panel opened by the `Resonance Advanced…` button in the OUTPUT section.
 
 | # | Parameter ID | Display name | Range / choices | Default | Description |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -146,7 +158,7 @@ All parameters support DAW automation and project saving, except `Deesser Lookah
 | 6 | `YTPMV Fast` | For fast YTPMV splices. Faster detection and a stronger leveler so short material does not break down | Deesser Freq 6.5 kHz, Sensitivity 50%, Release 45 ms, Resonance 40% each, Release 80 ms, Leveler Mode Fast (120 ms), Strength 50%, Max Correction 5 dB, Spill -40 dBFS, Plosive Amount 40%, Breath Amount 30% (turn Off if single notes are already cut out) |
 | 7 | `Dialogue Clean` | For dialogue matching. Prioritizes word intelligibility without losing the plosive burst as a cue | Leveler Mode Fast, Deesser Freq 5.5 kHz, Sensitivity 40%, Max Reduction 6 dB, Release 80 ms, Plosive Amount 50%, Presence Freq 3.0 kHz, Gain +1.5 dB, Breath Amount 40%, Resonance 30% each, Release 150 ms, Leveler Strength 40%, Max Correction 4 dB, Spill -42 dBFS |
 
-Parameters not listed in the table keep their default values. `Deesser Lookahead` and `Deesser Delta` are not overwritten by preset switching. Preset values are starting points and will be tuned by ear after implementation. All stage values are applied.
+Parameters not listed in the table keep their default values. `Deesser Lookahead`, `Deesser Delta`, `Deesser Listen`, and `Resonance Delta` are not overwritten by preset switching. Preset values are starting points and will be tuned by ear after implementation. All stage values are applied.
 
 ## Installation and Build
 
@@ -156,7 +168,7 @@ Install it as follows.
 
 #### Installer (recommended)
 
-1. Download `SD-Voice-v0.2.0-win64-setup.exe` from the Releases page on GitHub and run it.
+1. Download `SD-Voice-v0.2.1-win64-setup.exe` from the Releases page on GitHub and run it.
 2. The installer places `SD-Voice.vst3` in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -166,7 +178,7 @@ Install it as follows.
 
 #### ZIP (manual placement)
 
-1. Download `SD-Voice-v0.2.0-win64-vst3.zip` from the Releases page on GitHub.
+1. Download `SD-Voice-v0.2.1-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Voice.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -242,6 +254,6 @@ SD-Voice/
 ## License
 
 - **Source code**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (Copyright (c) 2026 🈂️行, see `LICENSE`)
-- **JUCE 8**: under the [JUCE license terms](https://juce.com/legal/juce-8-licence/). JUCE 8 is available under AGPLv3 or a commercial license; v0.2.0 is distributed under AGPLv3.
+- **JUCE 8**: under the [JUCE license terms](https://juce.com/legal/juce-8-licence/). JUCE 8 is available under AGPLv3 or a commercial license; v0.2.1 is distributed under AGPLv3.
 
 The current series wording is "own code MIT, VST3 binaries built with JUCE 8 are GPLv3", but AGPLv3 is the accurate term for JUCE 8 binaries. Switching to a commercial license remains a future consideration.

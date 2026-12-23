@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cmath>
+#include <cstdlib>
 
 const juce::String SDVoiceAudioProcessor::paramInputGain = "input_gain";
 const juce::String SDVoiceAudioProcessor::paramMonoLow = "mono_low";
@@ -61,7 +62,10 @@ using BoolAttr = juce::AudioParameterBoolAttributes;
 // ranges for the same reason. The string-from-value function pins
 // the decimals (0 for Hz/ms, 1 for dB/%) in both the host display
 // and the editor text boxes (SliderAttachment uses the
-// parameter's getText).
+// parameter's getText), and appends the unit (review 2.3):
+// "6500 Hz", "-24.0 dB", "30.0 %". Keyboard entry still parses:
+// the default getValueForText is text.getFloatValue(), which
+// reads the leading number and ignores the unit suffix.
 std::unique_ptr<juce::AudioParameterFloat> makeFloat(
     const juce::String& id, const juce::String& name,
     float minV, float maxV, float defV, const juce::String& label,
@@ -72,15 +76,20 @@ std::unique_ptr<juce::AudioParameterFloat> makeFloat(
         juce::NormalisableRange<float> { minV, maxV, interval }, defV,
         FloatAttr().withLabel (label)
             .withStringFromValueFunction (
-                [decimals] (float v, int)
+                [decimals, label] (float v, int)
                 {
+                    juce::String num;
                     if (decimals == 0)
                     {
                         const float rounded = std::abs (v) < 0.5f ? 0.0f : v;
-                        return juce::String::formatted ("%.0f", rounded);
+                        num = juce::String::formatted ("%.0f", rounded);
                     }
-                    const float rounded = std::abs (v) < 0.05f ? 0.0f : v;
-                    return juce::String::formatted ("%.1f", rounded);
+                    else
+                    {
+                        const float rounded = std::abs (v) < 0.05f ? 0.0f : v;
+                        num = juce::String::formatted ("%.1f", rounded);
+                    }
+                    return label.isEmpty() ? num : num + " " + label;
                 }));
 }
 
@@ -162,8 +171,23 @@ SDVoiceAudioProcessor::~SDVoiceAudioProcessor()
             apvts.removeParameterListener (ranged->getParameterID(), this);
 }
 
-void SDVoiceAudioProcessor::parameterChanged (const juce::String& parameterID, float)
+void SDVoiceAudioProcessor::parameterChanged (const juce::String& parameterID, float newValue)
 {
+    // Audition exclusivity (review 3.1): turning one audition
+    // toggle on turns the other two off. Skipped while a preset
+    // or state is being applied (suppressPresetWatch > 0); the
+    // no-arg priority resolve runs there instead.
+    if (suppressPresetWatch.load() == 0)
+        enforceAuditionExclusivityNow (parameterID, newValue);
+
+    // A genuine manual edit clears the restore-echo guard
+    // (review 3.8-(2)): the next host setCurrentProgram(0) is a
+    // real program change, not the restore echo. This applies to
+    // every parameter, including the four excluded from presets
+    // below.
+    if (suppressPresetWatch.load() == 0)
+        ignoreNextProgramZeroAfterRestore.store (false);
+
     // Lookahead and monitor toggles are outside presets, so editing
     // them should not mark the current preset as Custom.
     if (parameterID == paramDeesserLookahead
@@ -176,6 +200,86 @@ void SDVoiceAudioProcessor::parameterChanged (const juce::String& parameterID, f
     // Custom; preset application / state restore suppresses this.
     if (suppressPresetWatch.load() == 0)
         savedPresetIndex.store (-1);
+}
+
+void SDVoiceAudioProcessor::enforceAuditionExclusivityNow (const juce::String& changedID, float newNormalisedValue)
+{
+    juce::RangedAudioParameter* others[2] = { nullptr, nullptr };
+    if (changedID == paramDeesserListen)
+    {
+        others[0] = pDeesserDelta;
+        others[1] = pResonanceDelta;
+    }
+    else if (changedID == paramDeesserDelta)
+    {
+        others[0] = pDeesserListen;
+        others[1] = pResonanceDelta;
+    }
+    else if (changedID == paramResonanceDelta)
+    {
+        others[0] = pDeesserListen;
+        others[1] = pDeesserDelta;
+    }
+    else
+    {
+        return;
+    }
+    // Only a turn-on enforces anything; a turn-off leaves the
+    // other toggles alone. The recursive listener calls from the
+    // turn-offs below carry newValue 0 and return here.
+    if (newNormalisedValue <= 0.5f)
+        return;
+    for (auto* other : others)
+    {
+        if (other != nullptr && plainValue (other) > 0.5f)
+        {
+            other->beginChangeGesture();
+            other->setValueNotifyingHost (0.0f);
+            other->endChangeGesture();
+        }
+    }
+}
+
+void SDVoiceAudioProcessor::resolveAuditionPriority()
+{
+    // Called only while suppressPresetWatch > 0 (state restore /
+    // slot apply): if several audition toggles are on, keep only
+    // the highest-priority one (listen > deesser delta >
+    // resonance delta, matching the engine's output priority).
+    // Plain setValue (no host notification): the listener's
+    // exclusivity and Custom-marking must not run here, and the
+    // turn-off notifications stay inside the suppressed region
+    // so they cannot clear ignoreNextProgramZeroAfterRestore.
+    const bool listen = plainValue (pDeesserListen) > 0.5f;
+    const bool delta = plainValue (pDeesserDelta) > 0.5f;
+    const bool resDelta = plainValue (pResonanceDelta) > 0.5f;
+    if (listen)
+    {
+        if (delta)
+            pDeesserDelta->setValue (0.0f);
+        if (resDelta)
+            pResonanceDelta->setValue (0.0f);
+    }
+    else if (delta)
+    {
+        if (resDelta)
+            pResonanceDelta->setValue (0.0f);
+    }
+}
+
+int SDVoiceAudioProcessor::lookaheadIndex() const noexcept
+{
+    return juce::jlimit (0, 2, static_cast<int> (std::round (plainValue (pDeesserLookahead))));
+}
+
+void SDVoiceAudioProcessor::handleAsyncUpdate()
+{
+    // Message thread only (review 1.6): apply the latency the
+    // audio thread recorded. Coalesced triggers apply the latest
+    // pending value.
+    const int latency = pendingLatency_.exchange (-1, std::memory_order_relaxed);
+    if (latency >= 0)
+        setLatencySamples (latency);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -254,15 +358,28 @@ SDVoiceAudioProcessor::createParameterLayout()
 void SDVoiceAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate, samplesPerBlock);
-    // The choice parameter stores its index as a normalised value
-    // (0, 0.5, 1); recover the index directly.
-    const int lookaheadIndex = juce::jlimit (0, 2,
-        static_cast<int> (std::round (pDeesserLookahead->getValue() * 2.0f)));
+    // First-block latency crossfade (review 1.5): setSettings
+    // alone does not fix it — the delay crossfade starts from
+    // currentDelay_, which prepare() initialises from the old
+    // (default) lookahead. Applying the settings first and then
+    // resetting syncs currentDelay_ = targetDelay_, so the first
+    // block starts at the correct latency with no crossfade.
+    engine.setSettings (buildSettings());
+    engine.reset();
+    const int lookaheadIdx = lookaheadIndex();
     const int latency = sdvoice::lookaheadSamplesFor (
-        sampleRate, lookaheadIndex == 1 ? 3 : (lookaheadIndex == 2 ? 5 : 0));
+        sampleRate, lookaheadIdx == 1 ? 3 : (lookaheadIdx == 2 ? 5 : 0));
+    // prepareToPlay runs on the message thread, so the direct
+    // setLatencySamples() call stays here (review 1.6); the
+    // audio thread uses the async path instead.
     setLatencySamples (latency);
     reportedLatency_ = latency;
     bypassDelay_ = latency;
+    bypassDelayFrom_ = latency;
+    bypassDelayFadePos_ = 1.0f;
+    bypassDelayFadeLen_ = std::max (1.0f, static_cast<float> (sampleRate * 0.005));
+    bypassDelayFading_ = false;
+    monoScratch_.assign (static_cast<size_t> (std::max (1, samplesPerBlock)), 0.0f);
     // The bypass ring shares the engine's sample-rate-derived
     // capacity (1024 samples at 192 kHz), so the 960-sample
     // bypass delay fits at any rate.
@@ -270,14 +387,11 @@ void SDVoiceAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     bypassDryL_.assign (static_cast<size_t> (ringCapacity), 0.0f);
     bypassDryR_.assign (static_cast<size_t> (ringCapacity), 0.0f);
     bypassWritePos_ = 0;
-    wasBypassed_ = false;
     inPeakDb.store (-100.0f);
     outPeakDb.store (-100.0f);
     grDb.store (0.0f);
     plosiveGrDb.store (0.0f);
     breathGrDb.store (0.0f);
-    for (auto& g : resGrDb)
-        g.store (0.0f);
     for (auto& g : resBandGrDb)
         g.store (0.0f);
     for (auto& g : resBandLevelDb)
@@ -289,18 +403,22 @@ void SDVoiceAudioProcessor::releaseResources() {}
 
 bool SDVoiceAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
-        return false;
-    if (layouts.getMainInputChannelSet() != juce::AudioChannelSet::stereo())
-        return false;
-    return true;
+    const auto in = layouts.getMainInputChannelSet();
+    const auto out = layouts.getMainOutputChannelSet();
+    // Mono and stereo only, as matched pairs (review 3.4): a
+    // mono bus is processed as dual-mono through the stereo
+    // engine (L == R in produces identical channels out).
+    if (in == juce::AudioChannelSet::mono() && out == juce::AudioChannelSet::mono())
+        return true;
+    if (in == juce::AudioChannelSet::stereo() && out == juce::AudioChannelSet::stereo())
+        return true;
+    return false;
 }
 
 sdvoice::VoiceSettings SDVoiceAudioProcessor::buildSettings() const noexcept
 {
-    const int lookaheadIndex = juce::jlimit (0, 2,
-        static_cast<int> (std::round (pDeesserLookahead->getValue() * 2.0f)));
-    const int lookaheadMs = lookaheadIndex == 1 ? 3 : (lookaheadIndex == 2 ? 5 : 0);
+    const int lookaheadIdx = lookaheadIndex();
+    const int lookaheadMs = lookaheadIdx == 1 ? 3 : (lookaheadIdx == 2 ? 5 : 0);
 
     sdvoice::VoiceSettings s;
     s.inputGainDb = plainValue (pInputGain);
@@ -354,11 +472,12 @@ sdvoice::VoiceSettings SDVoiceAudioProcessor::buildSettings() const noexcept
 void SDVoiceAudioProcessor::feedBypassRing (const juce::AudioBuffer<float>& buffer) noexcept
 {
     const int ringSize = static_cast<int> (bypassDryL_.size());
-    if (ringSize <= 0 || buffer.getNumChannels() < 2)
+    if (ringSize <= 0 || buffer.getNumChannels() < 1)
         return;
     const int ringMask = ringSize - 1;
     const float* inL = buffer.getReadPointer (0);
-    const float* inR = buffer.getReadPointer (1);
+    // Mono input mirrors channel 0 to R (review 3.4).
+    const float* inR = buffer.getNumChannels() > 1 ? buffer.getReadPointer (1) : inL;
     for (int n = 0; n < buffer.getNumSamples(); ++n)
     {
         bypassDryL_[static_cast<size_t> (bypassWritePos_)] = std::isfinite (inL[n]) ? inL[n] : 0.0f;
@@ -378,19 +497,18 @@ void SDVoiceAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     for (int i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
         buffer.clear (i, 0, numSamples);
 
-    if (totalNumInputChannels < 2 || totalNumOutputChannels < 2)
+    if (totalNumInputChannels < 1 || totalNumOutputChannels < 1)
         return;
-
-    wasBypassed_ = false;
 
     // Keep the bypass ring fed with the current input so a later
     // bypass entry emits the correctly delayed dry signal instead
     // of silence or a previous bypass episode's audio.
     feedBypassRing (buffer);
 
-    // Input peak (pre-processing).
+    // Input peak (pre-processing), over the actual input channels.
+    const int inChannels = std::min (totalNumInputChannels, buffer.getNumChannels());
     float inPeak = 0.0f;
-    for (int ch = 0; ch < 2; ++ch)
+    for (int ch = 0; ch < inChannels; ++ch)
     {
         const float* ptr = buffer.getReadPointer (ch);
         for (int n = 0; n < numSamples; ++n)
@@ -407,15 +525,37 @@ void SDVoiceAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const int latency = engine.getLatencySamples();
     if (latency != reportedLatency_)
     {
-        setLatencySamples (latency);
+        // Message-thread only (review 1.6): reportLatency()
+        // applies directly on the message thread and defers via
+        // AsyncUpdater from the audio thread.
         reportedLatency_ = latency;
         bypassDelay_ = latency;
+        // The bypass ring is not read while processing, so a
+        // latency change here takes effect directly with no fade
+        // (review 3.3-(a)).
+        bypassDelayFading_ = false;
+        reportLatency (latency);
     }
 
-    engine.process (buffer.getWritePointer (0), buffer.getWritePointer (1), numSamples);
+    if (totalNumInputChannels == 1)
+    {
+        // Mono bus (review 3.4): dual-mono through the stereo
+        // engine. The scratch holds the second (identical)
+        // channel; its output is discarded.
+        if (static_cast<int> (monoScratch_.size()) < numSamples)
+            monoScratch_.assign (static_cast<size_t> (numSamples), 0.0f);
+        const float* in = buffer.getReadPointer (0);
+        std::copy (in, in + numSamples, monoScratch_.data());
+        engine.process (buffer.getWritePointer (0), monoScratch_.data(), numSamples);
+    }
+    else
+    {
+        engine.process (buffer.getWritePointer (0), buffer.getWritePointer (1), numSamples);
+    }
 
+    const int outChannels = std::min (totalNumOutputChannels, buffer.getNumChannels());
     float outPeak = 0.0f;
-    for (int ch = 0; ch < 2; ++ch)
+    for (int ch = 0; ch < outChannels; ++ch)
     {
         const float* ptr = buffer.getReadPointer (ch);
         for (int n = 0; n < numSamples; ++n)
@@ -425,8 +565,6 @@ void SDVoiceAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     grDb.store (engine.getGainReductionDb());
     plosiveGrDb.store (engine.getPlosiveGrDb());
     breathGrDb.store (engine.getBreathGrDb());
-    for (int b = 0; b < 3; ++b)
-        resGrDb[static_cast<size_t> (b)].store (engine.getResonanceGrDb (b));
     for (int b = 0; b < 5; ++b)
     {
         resBandGrDb[static_cast<size_t> (b)].store (engine.getResonanceBandGrDb (b));
@@ -440,38 +578,46 @@ void SDVoiceAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
 {
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
-    if (buffer.getNumChannels() < 2)
+    if (buffer.getNumChannels() < 1)
         return;
 
-    // Bypass start: reset the engine state (delay lines, GR
-    // envelopes, filter states) so nothing from before the bypass
-    // resumes when bypass ends (SD-Verb pattern). The bypass dry
-    // ring is NOT cleared: it is fed on every block, so it holds
-    // the current input history and the bypassed output below is
-    // the correctly delayed dry signal from the first sample.
-    if (! wasBypassed_)
-    {
-        engine.reset();
-        wasBypassed_ = true;
-    }
-
+    // No engine reset on bypass start (review 3.3-(b)): resetting
+    // flushed the GR envelopes and filter states, so un-bypass
+    // re-engaged from 0 dB with a transient. The state now
+    // persists across bypass; the delay rings are kept fed below,
+    // so un-bypass has neither stale audio nor a silence hole.
     // Track parameter changes (incl. lookahead) while bypassed,
-    // and keep the engine delay rings fed with current audio so
-    // un-bypass has neither stale audio nor a silence hole. The
-    // GR envelopes and filters stay reset until processBlock
-    // resumes.
+    // and keep the engine delay rings fed with current audio.
+    // The GR envelopes and filters are simply not advanced during
+    // bypass and resume from their frozen state.
     engine.setSettings (buildSettings());
     const int latency = engine.getLatencySamples();
     if (latency != reportedLatency_)
     {
-        setLatencySamples (latency);
         reportedLatency_ = latency;
+        // Bypass delay crossfade (review 3.3-(a)): anchor from
+        // the dominant tap when a fade is already in progress
+        // (mirrors the engine's delayDirty anchoring), then blend
+        // from the old delay to the new one over 5 ms below.
+        bypassDelayFrom_ = bypassDelayFading_
+            ? ((bypassDelayFadePos_ >= 0.5f) ? bypassDelay_ : bypassDelayFrom_)
+            : bypassDelay_;
         bypassDelay_ = latency;
+        bypassDelayFadePos_ = 0.0f;
+        bypassDelayFading_ = (bypassDelayFrom_ != bypassDelay_);
+        if (! bypassDelayFading_)
+            bypassDelayFadePos_ = 1.0f;
+        // Message-thread only (review 1.6): reportLatency()
+        // applies directly on the message thread and defers via
+        // AsyncUpdater from the audio thread.
+        reportLatency (latency);
     }
-    engine.feedDelayOnly (buffer.getReadPointer (0), buffer.getReadPointer (1), numSamples);
+    const float* feedR = buffer.getNumChannels() > 1
+        ? buffer.getReadPointer (1) : buffer.getReadPointer (0);
+    engine.feedDelayOnly (buffer.getReadPointer (0), feedR, numSamples);
 
     float* outL = buffer.getWritePointer (0);
-    float* outR = buffer.getWritePointer (1);
+    float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
     const int ringSize = static_cast<int> (bypassDryL_.size());
     if (ringSize <= 0)
         return;
@@ -479,17 +625,37 @@ void SDVoiceAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
     float inPeak = 0.0f;
     const int ringMask = ringSize - 1;
     const int clampedDelay = std::min (std::max (0, bypassDelay_), ringMask);
+    const int clampedDelayFrom = std::min (std::max (0, bypassDelayFrom_), ringMask);
     for (int n = 0; n < numSamples; ++n)
     {
         const float inL = outL[n];
-        const float inR = outR[n];
+        const float inR = outR != nullptr ? outR[n] : inL;
         if (std::isfinite (inL)) inPeak = std::max (inPeak, std::abs (inL));
         if (std::isfinite (inR)) inPeak = std::max (inPeak, std::abs (inR));
         bypassDryL_[static_cast<size_t> (bypassWritePos_)] = std::isfinite (inL) ? inL : 0.0f;
         bypassDryR_[static_cast<size_t> (bypassWritePos_)] = std::isfinite (inR) ? inR : 0.0f;
+        float t = 1.0f;
+        if (bypassDelayFading_)
+        {
+            bypassDelayFadePos_ += 1.0f / bypassDelayFadeLen_;
+            t = std::min (bypassDelayFadePos_, 1.0f);
+            if (t >= 1.0f)
+                bypassDelayFading_ = false;
+        }
         const int readPos = (bypassWritePos_ - clampedDelay) & ringMask;
-        outL[n] = bypassDryL_[static_cast<size_t> (readPos)];
-        outR[n] = bypassDryR_[static_cast<size_t> (readPos)];
+        float oL = bypassDryL_[static_cast<size_t> (readPos)];
+        float oR = bypassDryR_[static_cast<size_t> (readPos)];
+        if (t < 1.0f)
+        {
+            const int readPosFrom = (bypassWritePos_ - clampedDelayFrom) & ringMask;
+            const float fL = bypassDryL_[static_cast<size_t> (readPosFrom)];
+            const float fR = bypassDryR_[static_cast<size_t> (readPosFrom)];
+            oL = fL + (oL - fL) * t;
+            oR = fR + (oR - fR) * t;
+        }
+        outL[n] = oL;
+        if (outR != nullptr)
+            outR[n] = oR;
         bypassWritePos_ = (bypassWritePos_ + 1) & ringMask;
     }
     const float peakDbVal = inPeak > 0.0f ? 20.0f * std::log10 (inPeak) : -100.0f;
@@ -498,8 +664,6 @@ void SDVoiceAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
     grDb.store (0.0f);
     plosiveGrDb.store (0.0f);
     breathGrDb.store (0.0f);
-    for (auto& g : resGrDb)
-        g.store (0.0f);
     for (auto& g : resBandGrDb)
         g.store (0.0f);
     for (auto& g : resBandLevelDb)
@@ -524,7 +688,12 @@ void sanitizeStateTree (juce::ValueTree& state)
 {
     // Remove non-finite parameter entries before replaceState so
     // JUCE falls back to parameter defaults instead of clamping
-    // +/-Inf to range edges.
+    // +/-Inf to range edges. String values must parse fully to a
+    // finite number (review 1.7): "1e999" (inf), "abc", "12abc"
+    // and empty strings are all removed. strtod accepts the
+    // "nan"/"inf" spellings, so the finite check covers those
+    // too; a value with trailing characters ("12abc") fails the
+    // full-consumption check.
     for (int i = state.getNumChildren() - 1; i >= 0; --i)
     {
         auto child = state.getChild (i);
@@ -537,29 +706,18 @@ void sanitizeStateTree (juce::ValueTree& state)
         }
         else if (v.isString())
         {
-            const auto s = v.toString().trim().toLowerCase();
-            if (s == "nan" || s == "-nan" || s == "+nan"
-                || s == "inf" || s == "-inf" || s == "+inf"
-                || s == "infinity" || s == "-infinity" || s == "+infinity")
+            const auto s = v.toString().trim();
+            if (s.isEmpty())
+            {
+                state.removeChild (i, nullptr);
+                continue;
+            }
+            char* end = nullptr;
+            const double d = std::strtod (s.toRawUTF8(), &end);
+            if (end == nullptr || *end != '\0' || ! std::isfinite (d))
                 state.removeChild (i, nullptr);
         }
     }
-}
-
-void preserveParamInTree (juce::ValueTree& state, const juce::String& id, float plainVal)
-{
-    for (auto child : state)
-    {
-        if (child.getProperty ("id").toString() == id)
-        {
-            child.setProperty ("value", static_cast<double> (plainVal), nullptr);
-            return;
-        }
-    }
-    juce::ValueTree paramTree ("PARAM");
-    paramTree.setProperty ("id", id, nullptr);
-    paramTree.setProperty ("value", static_cast<double> (plainVal), nullptr);
-    state.addChild (paramTree, -1, nullptr);
 }
 
 // Applies a batch of normalised parameter values in one gesture
@@ -599,7 +757,15 @@ void setPlain (juce::AudioProcessorValueTreeState& apvts,
 {
     if (auto* p = apvts.getParameter (id))
     {
-        const float norm = p->convertTo0to1 (plain);
+        // Snap the plain value to the range interval first
+        // (review 3.8-(5)): an unsnapped value (e.g. 6500.4 Hz
+        // from a state tree, or a preset value off the grid)
+        // would otherwise convert to a normalised value the
+        // range then snaps inconsistently. snapToLegalValue
+        // clamps to [start, end] and snaps to start + interval *
+        // floor((v - start) / interval + 0.5).
+        const float snapped = p->getNormalisableRange().snapToLegalValue (plain);
+        const float norm = p->convertTo0to1 (snapped);
         for (auto& kv : targets)
         {
             if (kv.first == id)
@@ -789,7 +955,7 @@ void SDVoiceAudioProcessor::applyPresetByIndex (int presetIndex)
     applyPreset (apvts, i);
     savedPresetIndex.store (i);
     suppressPresetWatch.fetch_sub (1);
-    ignoreNextProgramZeroAfterRestore = false;
+    ignoreNextProgramZeroAfterRestore.store (false);
 }
 
 int SDVoiceAudioProcessor::getNumPrograms()
@@ -805,9 +971,9 @@ int SDVoiceAudioProcessor::getCurrentProgram()
 
 void SDVoiceAudioProcessor::setCurrentProgram (int index)
 {
-    if (ignoreNextProgramZeroAfterRestore && index == 0)
+    if (ignoreNextProgramZeroAfterRestore.load() && index == 0)
     {
-        ignoreNextProgramZeroAfterRestore = false;
+        ignoreNextProgramZeroAfterRestore.store (false);
         return;
     }
     applyPresetByIndex (index);
@@ -862,22 +1028,81 @@ void SDVoiceAudioProcessor::applySlotState (const juce::ValueTree& slotState)
 {
     if (! slotState.isValid())
         return;
-    // Deesser Lookahead / Delta are outside the A/B target set.
-    // Rewrite them inside the copied tree before replaceState()
-    // so they never transiently switch to the old slot's value
-    // (which could race with the audio thread's latency check).
+    // Per-parameter application (review 3.8-(4)): replaceState()
+    // is no longer used here, so a slot apply cannot silently
+    // rewrite parameters outside the slot's own values through
+    // the APVTS state merge. Each parameter takes its plain value
+    // from the slot tree (APVTS trees store plain values); a
+    // parameter missing from the tree takes its default. The four
+    // excluded parameters (Lookahead / Delta / Listen / Resonance
+    // Delta) are skipped, so they keep their current values
+    // across every switch. Applied in one gesture block, so a
+    // slot switch is one host Undo step where the host groups
+    // simultaneous gestures.
     juce::ValueTree copy = slotState.createCopy();
     sanitizeStateTree (copy);
-    preserveParamInTree (copy, paramDeesserLookahead, plainValue (pDeesserLookahead));
-    preserveParamInTree (copy, paramDeesserDelta, plainValue (pDeesserDelta));
-    preserveParamInTree (copy, paramDeesserListen, plainValue (pDeesserListen));
-    preserveParamInTree (copy, paramResonanceDelta, plainValue (pResonanceDelta));
+    std::vector<std::pair<juce::String, float>> targets;
+    targets.reserve (41);
+    for (auto* p : getParameters())
+    {
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (ranged == nullptr)
+            continue;
+        const juce::String id = ranged->getParameterID();
+        if (id == paramDeesserLookahead
+            || id == paramDeesserDelta
+            || id == paramDeesserListen
+            || id == paramResonanceDelta)
+            continue; // keep the current value across a switch
+        float plain = ranged->convertFrom0to1 (ranged->getDefaultValue());
+        for (auto child : copy)
+        {
+            if (child.getProperty ("id").toString() == id)
+            {
+                const auto v = child.getProperty ("value");
+                if (v.isDouble() || v.isInt() || v.isInt64())
+                    plain = static_cast<float> (static_cast<double> (v));
+                else if (v.isString())
+                    plain = static_cast<float> (std::strtod (v.toString().toRawUTF8(), nullptr));
+                break;
+            }
+        }
+        setPlain (apvts, targets, id, plain);
+    }
     suppressPresetWatch.fetch_add (1);
-    apvts.replaceState (copy);
+    applyParamsInOneGesture (apvts, targets);
     guardNonFiniteParameters();
+    // Audition priority resolve runs inside the suppressed region
+    // (review 3.1): its turn-off notifications must not clear
+    // ignoreNextProgramZeroAfterRestore.
+    resolveAuditionPriority();
     suppressPresetWatch.fetch_sub (1);
     savedPresetIndex.store (-1); // a recalled slot is a Custom state
-    ignoreNextProgramZeroAfterRestore = false;
+    ignoreNextProgramZeroAfterRestore.store (false);
+}
+
+void SDVoiceAudioProcessor::seedSlotWithDefaults (int slot)
+{
+    // A never-stored slot starts as the Default preset (review
+    // 3.8-(3)): all 45 parameters at their defaults, as plain
+    // values in an APVTS state tree of the right type.
+    juce::ValueTree tree (apvts.state.getType());
+    for (auto* p : getParameters())
+    {
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+        {
+            juce::ValueTree paramTree ("PARAM");
+            paramTree.setProperty ("id", ranged->getParameterID(), nullptr);
+            paramTree.setProperty ("value",
+                static_cast<double> (ranged->convertFrom0to1 (ranged->getDefaultValue())),
+                nullptr);
+            tree.addChild (paramTree, -1, nullptr);
+        }
+    }
+    if (slot == 1)
+        abSlotB = tree;
+    else
+        abSlotA = tree;
 }
 
 void SDVoiceAudioProcessor::selectABSlot (int slot)
@@ -889,7 +1114,7 @@ void SDVoiceAudioProcessor::selectABSlot (int slot)
     // apply the target slot (stage-2 plan 2.1.9).
     storeCurrentToSlot (abActiveSlot);
     if (! hasAbSlot (target))
-        storeCurrentToSlot (target); // first switch: seed, no-op sound-wise
+        seedSlotWithDefaults (target); // first switch: compare against Default
     abActiveSlot = target;
     applySlotState (target == 1 ? abSlotB : abSlotA);
 }
@@ -941,6 +1166,12 @@ void SDVoiceAudioProcessor::setStateInformation (const void* data, int sizeInByt
     juce::ValueTree state = juce::ValueTree::readFromStream (stream);
     if (! state.isValid())
         return;
+    // Root type check (review 1.7): a state whose root is not the
+    // APVTS state type is not our state at all (e.g. a truncated
+    // or foreign blob that still parses); ignore it instead of
+    // applying parameters from a wrong-typed tree.
+    if (! state.hasType (apvts.state.getType()))
+        return;
 
     const int presetIndex = state.getProperty ("presetIndex", -1);
     // schemaVersion is absent in the oldest states and 1 in
@@ -979,6 +1210,10 @@ void SDVoiceAudioProcessor::setStateInformation (const void* data, int sizeInByt
     suppressPresetWatch.fetch_add (1);
     apvts.replaceState (state);
     guardNonFiniteParameters();
+    // Audition priority resolve runs inside the suppressed region
+    // (review 3.1): its turn-off notifications must not clear
+    // ignoreNextProgramZeroAfterRestore.
+    resolveAuditionPriority();
     suppressPresetWatch.fetch_sub (1);
 
     // A/B restore. A slot tree of the wrong type is treated as
@@ -1000,8 +1235,13 @@ void SDVoiceAudioProcessor::setStateInformation (const void* data, int sizeInByt
         storeCurrentToSlot (abActiveSlot);
     }
 
-    savedPresetIndex.store (juce::jlimit (-1, getNumPresets() - 1, presetIndex));
-    ignoreNextProgramZeroAfterRestore = (presetIndex == -1);
+    // The stored preset index is clamped once and the clamped
+    // value drives both the saved index and the restore-echo
+    // guard (review 3.8-(1)): an out-of-range stored index (e.g.
+    // -5) is Custom after clamping, so the guard must be set.
+    const int clampedPresetIndex = juce::jlimit (-1, getNumPresets() - 1, presetIndex);
+    savedPresetIndex.store (clampedPresetIndex);
+    ignoreNextProgramZeroAfterRestore.store (clampedPresetIndex == -1);
 }
 
 // This creates new instances of the plugin.

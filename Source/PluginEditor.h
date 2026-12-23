@@ -11,8 +11,10 @@
 // preset selection and A/B comparison at the top, GR meters in
 // the sidebar (0..-12 dB) plus the leveler's bipolar correction
 // meter (-6..0..+6 dB) in TONE & LEVEL. The 10 Resonance
-// Advanced parameters have no editor knobs (layout has no free
-// row); they are adjustable from the host generic editor.
+// Advanced parameters are reached through the "Resonance
+// Advanced…" button in OUTPUT, which opens an in-editor modal
+// overlay panel (5 bands x centre shift + threshold trim); they
+// are also adjustable from the host generic editor.
 // Y2K fonts (Audiowide / ShareTechMono, embedded as BinaryData)
 // are used for the drawn text, buttons, combo boxes and knob
 // value boxes (audit fix 2026-12-22).
@@ -23,6 +25,10 @@
 // switching to a collapsed (header-only) form after a
 // visibility check on the real display, so the layout code
 // keeps section positions independent of module state.
+// Resonance Advanced overlay panel (defined in
+// PluginEditor.cpp): the 10 per-band fine-adjustment sliders.
+class ResonanceAdvancedPanel;
+
 class SDVoiceAudioProcessorEditor : public juce::AudioProcessorEditor,
                                     private juce::Timer
 {
@@ -39,6 +45,10 @@ private:
     bool updateModuleStates();
 
     SDVoiceAudioProcessor& audioProcessor;
+    // Shows tooltips for knobs / buttons with a setTooltip()
+    // (review 2.7-(e)). Constructed with the editor as parent so
+    // it displays over the editor.
+    juce::TooltipWindow tooltipWindow;
 
     struct KnobLookAndFeel : juce::LookAndFeel_V4
     {
@@ -49,8 +59,17 @@ private:
                                float rotaryEndAngle, juce::Slider&) override;
         // Knob value boxes use the mono Y2K face (SD-EQ pattern).
         juce::Font getLabelFont (juce::Label& label) override;
+        // Text-box layout (review 2.1 / 2.8-(d)): the box is
+        // 64 * sc wide and max(12, 12 * sc) high, centred below
+        // the 44 * sc rotary. The component is 64 * sc wide (see
+        // layoutControls), so the box fits inside it; the size is
+        // computed here from scaleFactor so setTextBoxStyle is
+        // called once (in setupKnob) instead of on every resize.
+        juce::Slider::SliderLayout getSliderLayout (juce::Slider& slider) override;
 
-        juce::Typeface::Ptr monoTypeface;
+        // Editor scale factor (set by layoutControls before the
+        // knobs are positioned).
+        float scaleFactor = 1.0f;
     };
     KnobLookAndFeel knobLookAndFeel;
 
@@ -80,20 +99,28 @@ private:
         juce::Font getComboBoxFont (juce::ComboBox& comboBox) override;
         juce::Font getPopupMenuFont() override;
 
-        juce::Typeface::Ptr displayTypeface, monoTypeface;
+        // Editor scale factors (set by the editor in resized()):
+        // scaleFactor caps the combo-box font at 14 * sc, and
+        // popupScale scales the popup-menu font (review 2.8-(c)).
+        float scaleFactor = 1.0f;
+        float popupScale = 1.0f;
     };
     ButtonLookAndFeel buttonLookAndFeel;
 
-    // Y2K typefaces for the editor's own drawn text (paint).
-    juce::Typeface::Ptr displayTypeface, monoTypeface;
+    // Y2K typefaces for the editor's own drawn text (paint):
+    // shared single instances (review 2.8-(b)), see the
+    // sharedDisplayTypeface() / sharedMonoTypeface() helpers in
+    // PluginEditor.cpp.
     juce::Font displayFont (float height) const;
     juce::Font monoFont (float height) const;
 
     juce::ComboBox presetBox;
-    juce::TextButton abAButton { "A" };
-    juce::TextButton abBButton { "B" };
+    juce::ToggleButton abAButton { "A" };
+    juce::ToggleButton abBButton { "B" };
     juce::TextButton abCopyButton { "Copy" };
     juce::Label pdcBadge;
+    juce::TextButton resAdvButton { "Resonance Advanced…" };
+    std::unique_ptr<ResonanceAdvancedPanel> resAdvPanel;
 
     juce::Slider inputGainKnob;
     juce::ToggleButton monoLowButton;
@@ -175,6 +202,13 @@ private:
 
     float inLevelDb = -100.0f;
     float outLevelDb = -100.0f;
+    // OUT clip latch (review 2.6): set to 45 ticks (~1.5 s at
+    // 30 Hz) whenever the raw OUT peak exceeds 0 dBFS.
+    int outClipHoldTicks = 0;
+    // "Copied!" feedback countdown (review 2.7-(g)): 21 ticks
+    // (~700 ms at 30 Hz); the normal Copy text sync is skipped
+    // while this is > 0.
+    int copyFeedbackTicks = 0;
     float grDb = 0.0f;
     float plosiveGrDb = 0.0f;
     float breathGrDb = 0.0f;
@@ -191,6 +225,10 @@ private:
     bool dimDeesser = false;
     bool dimResonance = false;
     bool dimToneLevel = false;
+    // Leveler on/off (review 1.3 / 2.6): the leveler meter dims
+    // on this alone, not on dimToneLevel (which also covers
+    // Presence).
+    bool levelerOnState = true;
     uint32_t lastModuleStateMask = 0xFFFFFFFFu;
 
     // Cached static honeycomb rosette path (rebuilt in resized()).

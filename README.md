@@ -7,8 +7,8 @@
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8.0.6 (C++20)
-- **バージョン**: 0.2.0（2026-12-22 リリース）
-- **ライセンス**: AGPLv3（`LICENSE` を参照）。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.2.0 は AGPLv3 のまま配布します。商用ライセンスへの変更は今後の検討事項です（「ライセンス」を参照）。
+- **バージョン**: 0.2.1（2026-12-24 リリース）
+- **ライセンス**: AGPLv3（`LICENSE` を参照）。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.2.1 は AGPLv3 のまま配布します。商用ライセンスへの変更は今後の検討事項です（「ライセンス」を参照）。
 
 ## 主な機能
 
@@ -42,12 +42,24 @@
 - **動的共鳴抑制（内部5帯：350Hz／800Hz／1.8kHz／4kHz／約11kHz。操作は Low／Mid／High の3グループ）**
   - 各帯の RMS と広帯域 RMS の比による相対検出で、帯域が突出したときだけ直列の動的 RBJ Peaking EQ で下げます。検出はディエッサー出力に対して行い、歯擦音の二重処理を避けます。しきい値は `Resonance Threshold`（`-30.0〜0.0dB`、初期値 `-12.0dB`）、各帯の上限は `Resonance Max Reduction × Amount / 100`（`Max Reduction` は `0.0〜12.0dB`、初期値 `8.0dB`）、リリースは `Resonance Release`（`30〜400ms`、初期値 `150ms`）です。広帯域 RMS が `-60dBFS` 未満では検出を止めます。9kHz 以上帯は Peaking 既定です。中心周波数と Q=1.0 は仮の値であり、聴感で調整します。
   - 帯域突出時の低減量はテストで確認済みです（各帯とも中心で `-8.0dB`）。平坦な入力では GR は `0dB` です。
+- **Deesser Mode Shelf**
+  - `Deesser Mode` が `Shelf` のとき、ディエッサーの減衰はハイシェルフ特性になります。Peak（動的 RBJ Peaking）では検出中心周波数の周辺だけを下げるのに対し、Shelf では中心周波数より上の帯域全体を下げます。`Deesser Freq` が検出中心とシェルフの折れ点の両方に使われます。
+- **Deesser Listen**
+  - `Deesser Listen` を On にすると、検出用ハイパスフィルタの出力を直接出力し、ディエッサーが何を検出しているかを確認できます。`Deesser` が Off のときは無効化され、原音が出力されます。プリセット切替・A/B 切替・Custom 判定から除外されます。
+- **Resonance Delta**
+  - `Resonance Delta` を On にすると、共鳴抑制で除去した成分だけを出力し、共鳴だけが除かれているかを確認できます。`Resonance` が Off のときは無効化され、原音が出力されます。プリセット切替・A/B 切替・Custom 判定から除外されます。
+- **Resonance Advanced**
+  - OUTPUT セクションの `Resonance Advanced…` ボタンで開くパネルで、5 帯ごとの中心周波数移動量（`Freq Shift`、-12〜+12 半音）としきい値微調整（`Threshold Trim`、-12〜+12dB）の 10 個を調整できます。パネルには各帯の実中心周波数と、3 グループ（Low／Mid／High）の帯域とスライダの対応も表示されます。
+- **共鳴抑制の 3 グループと 5 帯の対応**
+  - 3 つの Amount ノブは Low（350Hz／800Hz 帯）、Mid（1.8kHz 帯）、High（4kHz／11kHz 帯）のグループに対応します。グループ内に 2 帯ある場合、2 帯のうち小さい方（min）の量だけが適用されます。サイドバーの RES メーターは 5 帯それぞれの GR を表示します。
+- **Resonance Sharpness**
+  - `Resonance Sharpness`（`1.0〜4.0 Q`、初期値 `1.0 Q`）は共鳴抑制の検出・減衰フィルタの Q です。Q を上げると帯域が狭くなり、隣接帯域への重なりが減ります。
 - **プレゼンス（Peaking EQ）**
   - 声の聞き取りやすさを上げる静的な Peaking EQ です。中心周波数は `Presence Freq`（`2.0〜5.0kHz`、初期値 `3.5kHz`）、ゲインは `Presence Gain`（`-6.0〜+6.0dB`、初期値 `+2.0dB`、Q=1.2）です。+4.0dB 時の 7kHz への漏洩は +0.81dB、12kHz への漏洩は +0.15dB であり、仕様の基準（7kHz < +1.5dB、12kHz < +0.5dB）を満たします。
 - **区間音量の均一化（RMS レベラー）**
   - プレゼンス後の信号でステレオリンク RMS（(L²+R²)/2）を測り、長期目標 RMS との差に応じてゲインをゆっくり補正します。補正量は `Leveler Max Correction`（`0.0〜6.0dB`、初期値 `4.0dB`）で制限し、±6dB を超えません。`Leveler Mode` は Vocal（RMS 窓 400ms、アタック 350ms、リリース 1.5 秒）と Fast（120ms、75ms、375ms）の 2 種です。`Leveler Spill`（`-60.0〜-18.0dBFS`、初期値 `-42.0dBFS`）未満の区間では目標 RMS の更新を止めて直前のゲインを Hold するため、ポーズ明けで音量が跳ね上がりません。初回アクティブ窓では目標をその窓の RMS に初期化し、補正は 0dB から始まります。アタック／リリースと目標 RMS の時定数（窓長の 10 倍）は聴感で調整する仮の値です。
 - **A/B スロット**
-  - 画面上部の `A` / `B` ボタンで 2 つの設定スナップショットを切り替え、`Copy` ボタンで現在の設定を相手スロットへ複製できます。スロットはプロセッサ側で保持され、エディタを閉じても残り、プロジェクト保存にも含まれます（状態形式 schemaVersion 2。旧形式の状態も読み込めます）。`Deesser Lookahead` と `Deesser Delta` は A/B 切替で変わりません。プリセット切替はスロットを書き換えません。
+  - 画面上部の `A` / `B` ボタンで 2 つの設定スナップショットを切り替え、`Copy` ボタンで現在の設定を相手スロットへ複製できます。スロットはプロセッサ側で保持され、エディタを閉じても残り、プロジェクト保存にも含まれます（状態形式 schemaVersion 2。旧形式の状態も読み込めます）。`Deesser Lookahead`、`Deesser Delta`、`Deesser Listen`、`Resonance Delta` は A/B 切替で変わりません。プリセット切替はスロットを書き換えません。
 - **時間領域のみの処理**
   - 処理はすべて時間領域で行い、FFT は使いません。レイテンシ目標は 0 サンプルです（ディエッサーのルックアヘッドのみ最大 5ms）。
 
@@ -62,7 +74,7 @@
 
 ## 操作方法
 
-1. 上部のプリセットメニューで基本設定を選択します（モノラル整理、破裂音、ブレス、ディエッサー、共鳴抑制、プレゼンス関連の設定が反映されます。レベラー関連の値はプリセットに含まれますが、反映されます）。
+1. 上部のプリセットメニューで基本設定を選択します（モノラル整理、破裂音、ブレス、ディエッサー、共鳴抑制、プレゼンス関連の設定が反映されます。レベラー関連の値もプリセットに含まれ、反映されます）。
 2. `Deesser Freq` で歯擦音の検出中心周波数を、`Deesser Sensitivity` で検出感度を調整します。
 3. `Deesser Max Reduction` で 1 回の歯擦音での最大低減量を制限します。
 4. `Deesser Delta` を On にして、除去成分だけを聴いて調整を確認できます。
@@ -75,16 +87,16 @@
 
 | 操作 | 動作 |
 | :--- | :--- |
-| ドラッグ・マウスホイール | パラメータ値の変更 |
-| `Shift` + ドラッグ | パラメータ値の微調整（感度 0.15 倍） |
+| ドラッグ | パラメータ値の変更 |
+| マウスホイール | パラメータ値の変更（1 ノッチで範囲の 0.15 だけ変化） |
 | ダブルクリック | パラメータを初期値へ戻す |
-| `Alt` + クリック / `Shift` + ダブルクリック | 数値のキーボード入力 |
+| ノブ下の値ボックスへの数値入力 | パラメータ値のキーボード入力 |
 | `A` / `B` ボタン | 2 つの設定スナップショットを切り替えて比較（ホストへのオートメーション通知なし） |
 | ウィンドウ右下隅のドラッグ | アスペクト比（`720:560`）を保持したリサイズ（`540×420` 〜 `1440×1120`） |
 
 ## パラメータ一覧
 
-すべてのパラメータは DAW のオートメーションおよびプロジェクト保存に対応しています。ただし `Deesser Lookahead` は自動化できません。`Deesser Lookahead` と `Deesser Delta` はプリセット切替で上書きされません。Resonance Advanced の 10 個（36〜45）はエディタにノブがなく、ホストの汎用エディタ／オートメーションで調整します。
+すべてのパラメータは DAW のオートメーションおよびプロジェクト保存に対応しています。ただし `Deesser Lookahead` は自動化できません。`Deesser Lookahead`、`Deesser Delta`、`Deesser Listen`、`Resonance Delta` はプリセット切替で上書きされません。Resonance Advanced の 10 個（36〜45）は OUTPUT セクションの `Resonance Advanced…` ボタンで開くパネルで調整します。
 
 | # | パラメータ ID | 表示名 | 範囲 / 選択肢 | 初期値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -146,7 +158,7 @@
 | 6 | `YTPMV Fast` | YTPMV の高速な切り貼り用。短い素材でも破綻しないよう、検出を速めにし、レベラーを強めにする | Deesser Freq 6.5kHz、Sensitivity 50%、Release 45ms、Resonance 各 40%、Release 80ms、Leveler Mode Fast（120ms）、Strength 50%、Max Correction 5dB、Spill -40dBFS、Plosive Amount 40%、Breath Amount 30%（単音切り出し済みなら Off 推奨） |
 | 7 | `Dialogue Clean` | セリフ合わせ用。言葉の聞き取りやすさを優先し、破裂音バーストの手がかりを損なわない | Leveler Mode Fast、Deesser Freq 5.5kHz、Sensitivity 40%、Max Reduction 6dB、Release 80ms、Plosive Amount 50%、Presence Freq 3.0kHz、Gain +1.5dB、Breath Amount 40%、Resonance 各 30%、Release 150ms、Leveler Strength 40%、Max Correction 4dB、Spill -42dBFS |
 
-表にないパラメータは初期値のままとします。`Deesser Lookahead` と `Deesser Delta` はプリセット切替で上書きしません。プリセットの値は出発点であり、実装後に聴感で調整します。全段の値が反映されます。
+表にないパラメータは初期値のままとします。`Deesser Lookahead`、`Deesser Delta`、`Deesser Listen`、`Resonance Delta` はプリセット切替で上書きしません。プリセットの値は出発点であり、実装後に聴感で調整します。全段の値が反映されます。
 
 ## インストールとビルド
 
@@ -156,7 +168,7 @@
 
 #### インストーラー版（推奨）
 
-1. GitHub の Releases ページから `SD-Voice-v0.2.0-win64-setup.exe` をダウンロードして実行します。
+1. GitHub の Releases ページから `SD-Voice-v0.2.1-win64-setup.exe` をダウンロードして実行します。
 2. インストーラーが `SD-Voice.vst3` を次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -166,7 +178,7 @@
 
 #### ZIP 版（手動配置）
 
-1. GitHub の Releases ページから `SD-Voice-v0.2.0-win64-vst3.zip` をダウンロードします。
+1. GitHub の Releases ページから `SD-Voice-v0.2.1-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Voice.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -221,6 +233,8 @@ SD-Voice/
 ├── LICENSE                  # AGPLv3
 ├── README.md                # 日本語
 ├── README.en.md             # 英語
+├── Resources/
+│   └── Fonts/               # Audiowide / ShareTechMono（OFL）とライセンス文
 ├── Source/
 │   ├── VoiceEngine.h        # DSP コア（全8段）
 │   ├── PluginEditor.*       # GUI エディタ
@@ -242,6 +256,6 @@ SD-Voice/
 ## ライセンス
 
 - **本体ソースコード**: [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html)（Copyright (c) 2026 🈂️行、`LICENSE` を参照）
-- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/legal/juce-8-licence/)に準拠します。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.2.0 は AGPLv3 のまま配布します。
+- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/legal/juce-8-licence/)に準拠します。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.2.1 は AGPLv3 のまま配布します。
 
 現行シリーズの表記は「自作コード MIT、JUCE 8 でビルドした VST3 バイナリは GPLv3」ですが、JUCE 8 のバイナリについては AGPLv3 が正確です。商用ライセンスへの変更は今後の検討事項です。

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Voice VERSION 0.2.0 LANGUAGES C CXX)
+project(SD-Voice VERSION 0.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,12 +18,12 @@ option(SD_VOICE_COPY_AFTER_BUILD "Copy VST3 plugin after build" OFF)
 
 juce_add_plugin(SD-Voice
     COMPANY_NAME "SD-Audio"
-    VERSION 0.2.0
+    VERSION 0.2.1
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD ${SD_VOICE_COPY_AFTER_BUILD}
     PLUGIN_MANUFACTURER_CODE SgDr
     PLUGIN_CODE SdVo
@@ -67,6 +67,7 @@ target_link_libraries(SD-Voice PRIVATE
     juce::juce_gui_extra
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
+    juce::juce_recommended_warning_flags
 )
 
 # ------------------------------------------------------------------------------

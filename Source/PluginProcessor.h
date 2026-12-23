@@ -29,10 +29,12 @@
 // Presets: the 7 spec presets (spec 7). Applying a preset sets
 // every listed parameter to the preset value and every unlisted
 // parameter to its default, so a preset is a complete,
-// reproducible state. Deesser Lookahead and Deesser Delta are
-// never overwritten by a preset (spec 7).
+// reproducible state. Deesser Lookahead, Deesser Delta, Deesser
+// Listen and Resonance Delta are never overwritten by a preset
+// (spec 7: the 4 monitor / latency parameters stay where they are).
 class SDVoiceAudioProcessor : public juce::AudioProcessor,
-                               private juce::AudioProcessorValueTreeState::Listener
+                               private juce::AudioProcessorValueTreeState::Listener,
+                               private juce::AsyncUpdater
 {
 public:
     SDVoiceAudioProcessor();
@@ -78,10 +80,6 @@ public:
     float getGainReductionDb() const noexcept { return grDb.load(std::memory_order_relaxed); }
     float getPlosiveGrDb() const noexcept { return plosiveGrDb.load(std::memory_order_relaxed); }
     float getBreathGrDb() const noexcept { return breathGrDb.load(std::memory_order_relaxed); }
-    float getResonanceGrDb(int band) const noexcept
-    {
-        return (band >= 0 && band < 3) ? resGrDb[static_cast<size_t> (band)].load(std::memory_order_relaxed) : 0.0f;
-    }
     // Individual resonance band GR (0..4) and per-band detector
     // level in dBFS (filter-bank display) for the editor.
     float getResonanceBandGrDb(int band) const noexcept
@@ -98,11 +96,12 @@ public:
     // A/B slots (processor-held, SD-EQ pattern). Slot 0 = A,
     // slot 1 = B. Switching stores the current parameter state
     // into the active slot first, then applies the target slot;
-    // a never-stored target slot is seeded with the current
-    // state (first switch is a no-op sound-wise). Deesser
-    // Lookahead and Deesser Delta keep their current values
-    // across every switch and copy. Applying a preset never
-    // rewrites the slots.
+    // a never-stored target slot is seeded with the Default
+    // preset (all parameter defaults), so the first switch to B
+    // compares the current state against Default. Deesser
+    // Lookahead, Deesser Delta, Deesser Listen and Resonance
+    // Delta keep their current values across every switch and
+    // copy. Applying a preset never rewrites the slots.
     void toggleAB();
     void selectABSlot(int slot);
     void copyCurrentToOtherAB();
@@ -145,8 +144,9 @@ public:
     static const juce::String paramResonanceDelta;
     // Resonance Advanced fine adjustment (audit fix 2026-12-22):
     // per-band centre shift in semitones and per-band threshold
-    // trim in dB. No editor knobs yet (layout has no free row);
-    // adjustable from the host generic editor / automation.
+    // trim in dB. Reached from the editor's "Resonance
+    // Advanced…" button (in-editor modal panel) and from the
+    // host generic editor / automation.
     static const juce::String paramResBand1FreqSemitones;
     static const juce::String paramResBand1ThresholdTrim;
     static const juce::String paramResBand2FreqSemitones;
@@ -171,6 +171,39 @@ public:
 private:
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged (const juce::String& parameterID, float newValue) override;
+    void handleAsyncUpdate() override;
+    // Report a latency change from the audio path (review 1.6):
+    // setLatencySamples() must run on the message thread. On the
+    // message thread it applies directly (a host never processes
+    // on the message thread, but tests do); otherwise the value
+    // is recorded and applied by handleAsyncUpdate().
+    void reportLatency (int latency)
+    {
+        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+            setLatencySamples (latency);
+        else
+        {
+            pendingLatency_.store (latency, std::memory_order_relaxed);
+            triggerAsyncUpdate();
+        }
+    }
+
+    // Audition exclusivity (review 3.1): when one of the three
+    // audition toggles (Deesser Listen / Deesser Delta /
+    // Resonance Delta) is turned on, the other two are turned
+    // off, so at most one audition tap is ever active. Runs on
+    // the processor side (not the editor), so host automation
+    // and the generic editor get the same behaviour.
+    void enforceAuditionExclusivityNow (const juce::String& changedID, float newNormalisedValue);
+    // If several audition toggles are on after a state restore
+    // or slot apply, keep only the highest-priority one (listen
+    // > deesser delta > resonance delta, matching the engine's
+    // output priority). Must run inside the suppressed region.
+    void resolveAuditionPriority();
+    // Lookahead choice index from the parameter's plain value
+    // (review 3.8-(7)): plainValue() on a Choice returns the
+    // index as a float (0 / 1 / 2).
+    int lookaheadIndex() const noexcept;
 
     // Builds the engine settings from the current parameter
     // values. Shared by processBlock and processBlockBypassed so
@@ -255,21 +288,41 @@ private:
     int bypassWritePos_ = 0;
     int bypassDelay_ = 0;
     int reportedLatency_ = -1;
-    // True while the host is bypassing us. On the first bypassed
-    // block the engine state is reset (SD-Verb pattern) so stale
-    // GR / filter state does not resume on un-bypass; during
-    // bypass the engine delay rings are fed via feedDelayOnly.
-    bool wasBypassed_ = false;
+    // Latency reported to the host is applied on the message
+    // thread only (review 1.6): the audio thread records the
+    // pending value and triggers an async update; setLatencySamples
+    // must never be called from processBlock.
+    std::atomic<int> pendingLatency_ { -1 };
+    // Bypass delay crossfade (review 3.3-(a)): when the lookahead
+    // latency changes during bypass, the bypass dry tap
+    // crossfades from bypassDelayFrom_ to bypassDelay_ over 5 ms
+    // instead of stepping. Mirrors the engine's delayDirty
+    // anchoring (from = the dominant tap when a fade is already
+    // in progress).
+    int bypassDelayFrom_ = 0;
+    float bypassDelayFadePos_ = 1.0f;
+    float bypassDelayFadeLen_ = 240.0f;
+    bool bypassDelayFading_ = false;
+    // Mono scratch buffer (review 3.4): a mono bus is processed
+    // as dual-mono through the stereo engine (L == R in makes
+    // the engine's stereo processing produce identical channels);
+    // the second channel is discarded.
+    std::vector<float> monoScratch_;
 
     std::atomic<int> savedPresetIndex { 0 };
-    bool ignoreNextProgramZeroAfterRestore = false;
+    // Set from the clamped restored preset index (review 3.8-(1))
+    // and cleared on any genuine manual parameter edit (review
+    // 3.8-(2)), so the host echo of setCurrentProgram(0) after a
+    // Custom restore is ignored exactly once. Atomic: the flag is
+    // read on the message thread (setCurrentProgram) and written
+    // from the parameter listener.
+    std::atomic<bool> ignoreNextProgramZeroAfterRestore { false };
 
     std::atomic<float> inPeakDb { -100.0f };
     std::atomic<float> outPeakDb { -100.0f };
     std::atomic<float> grDb { 0.0f };
     std::atomic<float> plosiveGrDb { 0.0f };
     std::atomic<float> breathGrDb { 0.0f };
-    std::array<std::atomic<float>, 3> resGrDb { { 0.0f, 0.0f, 0.0f } };
     std::array<std::atomic<float>, 5> resBandGrDb { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
     std::array<std::atomic<float>, 5> resBandLevelDb { { -120.0f, -120.0f, -120.0f, -120.0f, -120.0f } };
     std::atomic<float> levelerGainDb { 0.0f };
@@ -282,6 +335,9 @@ private:
     int abActiveSlot = 0;
 
     void storeCurrentToSlot (int slot);
+    // Seeds a never-stored slot with the Default preset (all
+    // parameter defaults, review 3.8-(3)).
+    void seedSlotWithDefaults (int slot);
     void applySlotState (const juce::ValueTree& slotState);
     void guardNonFiniteParameters();
 

@@ -263,7 +263,8 @@ void testLatency192k()
 void testParameterText()
 {
     // Display formatting: fixed decimals per parameter (the
-    // stage-1 build printed "6500.0000000").
+    // stage-1 build printed "6500.0000000") with the unit
+    // appended (review 2.3).
     SDVoiceAudioProcessor proc;
     const auto freq = getText (proc, "deesser_freq");
     const auto gain = getText (proc, "input_gain");
@@ -275,12 +276,12 @@ void testParameterText()
               << "\", sensitivity=\"" << sens << "\", release=\"" << release
               << "\", res_threshold=\"" << threshold << "\", presence_gain=\"" << presGain
               << "\"\n";
-    CHECK (freq == "6500");
-    CHECK (gain == "0.0");
-    CHECK (sens == "40.0");
-    CHECK (release == "80");
-    CHECK (threshold == "-12.0");
-    CHECK (presGain == "2.0");
+    CHECK (freq == "6500 Hz");
+    CHECK (gain == "0.0 dB");
+    CHECK (sens == "40.0 %");
+    CHECK (release == "80 ms");
+    CHECK (threshold == "-12.0 dB");
+    CHECK (presGain == "2.0 dB");
     std::cout << "  [OK] parameter text formatting\n";
 }
 
@@ -380,7 +381,7 @@ void testBypassTransition()
 {
     // Bypass entry is seamless (the bypass ring is fed during
     // normal processing) and un-bypass emits no stale audio or
-    // stale GR (the engine is reset at bypass start and its
+    // stale GR (the engine state persists across bypass and its
     // delay rings are fed while bypassed).
     SDVoiceAudioProcessor proc;
     setChoice (proc, "deesser_lookahead", 2); // 5 ms = 220 samples
@@ -419,8 +420,11 @@ void testBypassTransition()
     }
 
     // Two bypassed blocks of silence, then un-bypass with
-    // silence: the output must be exact silence (no stale audio
-    // from before the bypass, no silence hole artefacts).
+    // silence. The engine state persists across bypass (review
+    // 3.3-(b): no reset at bypass start), so the first block
+    // carries filter ring-out from before the bypass; it must
+    // decay to exact silence within a few blocks, and must never
+    // replay the delayed sine (0.5 amplitude).
     for (int b = 0; b < 2; ++b)
     {
         juce::AudioBuffer<float> buffer (2, 512);
@@ -433,8 +437,30 @@ void testBypassTransition()
         proc.processBlock (buffer, midi);
         std::cout << "bypassTransition: un-bypass silence peak = " << peakOf (buffer)
                   << ", GR=" << proc.getGainReductionDb() << " dB\n";
-        CHECK (peakOf (buffer) == 0.0f);
-        CHECK (proc.getGainReductionDb() == 0.0f);
+        CHECK (peakOf (buffer) < 0.1f); // ring-out only, not the 0.5 sine
+        CHECK (proc.getGainReductionDb() < 1.0f);
+        float peaks[4] = {};
+        for (int b = 0; b < 4; ++b)
+        {
+            juce::AudioBuffer<float> silence (2, 512);
+            silence.clear();
+            proc.processBlock (silence, midi);
+            peaks[b] = peakOf (silence);
+            std::cout << "bypassTransition: silence block " << b << " peak = "
+                      << peaks[b] << "\n";
+        }
+        // The ring-out is real filter state carried across the
+        // bypass (review 3.3-(b): no reset at bypass start), so
+        // the first silence block is non-zero; it decays below
+        // 1e-9 within a few blocks. The exact block where GR
+        // reaches exactly 0 depends on floating-point rounding,
+        // so the last two blocks use a < 1e-9 threshold instead
+        // of exact 0 (check A-1). Measured (48 kHz, 512):
+        // 3.4e-08, 2.0e-14, 0, 0.
+        CHECK (peaks[0] > 1e-9f);   // state persisted across bypass
+        CHECK (peaks[1] < peaks[0]); // decaying
+        CHECK (peaks[2] < 1e-9f);    // silence reached
+        CHECK (peaks[3] < 1e-9f);
     }
 
     // Stale GR: engage the de-esser, bypass with silence, and
@@ -452,10 +478,47 @@ void testBypassTransition()
         silence.clear();
         proc.processBlockBypassed (silence, midi);
         CHECK (proc.getGainReductionDb() == 0.0f);
+        // Un-bypass: the first silence block carries filter
+        // ring-out (review 3.3-(b): no reset at bypass start);
+        // it must decay below 1e-9 within a few blocks.
         juce::AudioBuffer<float> silence2 (2, 512);
         silence2.clear();
         proc.processBlock (silence2, midi);
-        CHECK (peakOf (silence2) == 0.0f);
+        std::cout << "bypassTransition: stale-GR un-bypass peak = " << peakOf (silence2)
+                  << ", GR=" << proc.getGainReductionDb() << " dB\n";
+        CHECK (peakOf (silence2) < 0.1f);
+        // The stale-GR ring-out decays like the first part, but
+        // is far smaller: the de-esser was engaged, so the
+        // filters were already attenuating. Symmetric with the
+        // first part: the persistence threshold is scaled to the
+        // measured magnitude (1e-13 vs 3.7e-12, ~37x margin, cf.
+        // part 1's 1e-9 vs 3.4e-08). Measured (48 kHz, 512):
+        // 3.7e-12, 2.2e-17, 0, 0.
+        float stalePeaks[4] = {};
+        for (int b = 0; b < 4; ++b)
+        {
+            juce::AudioBuffer<float> s (2, 512);
+            s.clear();
+            proc.processBlock (s, midi);
+            stalePeaks[b] = peakOf (s);
+            std::cout << "bypassTransition: stale-GR silence block " << b << " peak = "
+                      << stalePeaks[b] << ", GR=" << proc.getGainReductionDb() << " dB\n";
+        }
+        CHECK (stalePeaks[0] > 1e-13f); // ring-out persisted
+        CHECK (stalePeaks[1] < stalePeaks[0]); // decaying
+        CHECK (stalePeaks[2] < 1e-9f); // silence reached
+        CHECK (stalePeaks[3] < 1e-9f);
+        // The GR decays naturally once the detector's RMS windows
+        // fall below the -60 dBFS gate (~50 ms) and the 80 ms
+        // release runs out; with no reset at bypass start
+        // (review 3.3-(b)) it is not instantly 0. One second of
+        // silence settles it exactly.
+        for (int b = 0; b < 86; ++b)
+        {
+            juce::AudioBuffer<float> s (2, 512);
+            s.clear();
+            proc.processBlock (s, midi);
+        }
         CHECK (proc.getGainReductionDb() == 0.0f);
         CHECK (proc.getPlosiveGrDb() == 0.0f);
         CHECK (proc.getBreathGrDb() == 0.0f);
@@ -693,7 +756,7 @@ void testResonancePresenceWiring()
             outRms = blockRms (buffer);
             pos += 512;
         }
-        const float gr = proc.getResonanceGrDb (1);
+        const float gr = proc.getResonanceBandGrDb (2);
         const double gainDb = 20.0 * std::log10 (outRms / inRms);
         std::cout << "resonanceWiring: GRmid=" << gr << " dB, output gain="
                   << gainDb << " dB\n";
@@ -717,8 +780,8 @@ void testResonancePresenceWiring()
             proc.processBlock (buffer, midi);
             pos += 512;
         }
-        std::cout << "resonanceWiring: Shout GRmid=" << proc.getResonanceGrDb (1) << " dB\n";
-        CHECK (proc.getResonanceGrDb (1) > 2.0f);
+        std::cout << "resonanceWiring: Shout GRmid=" << proc.getResonanceBandGrDb (2) << " dB\n";
+        CHECK (proc.getResonanceBandGrDb (2) > 2.0f);
         std::cout << "  [OK] resonance / presence wiring + preset reaches signal\n";
     }
 }
@@ -764,7 +827,10 @@ void testEditor()
     };
     walk (editor.get());
     std::cout << "editor: " << sliders.size() << " knobs found\n";
-    CHECK (sliders.size() == 22);
+    // 22 main knobs + 10 Resonance Advanced panel sliders
+    // (review 2.7-(a); the panel is a child component even while
+    // hidden, so its sliders are counted here).
+    CHECK (sliders.size() == 32);
     for (auto* s : sliders)
     {
         CHECK (s->isDoubleClickReturnEnabled());
@@ -796,10 +862,13 @@ MeterSnapshot metersOf (SDVoiceAudioProcessor& proc)
     m.gr = proc.getGainReductionDb();
     m.plosive = proc.getPlosiveGrDb();
     m.breath = proc.getBreathGrDb();
-    for (int b = 0; b < 3; ++b)
-        m.res[b] = proc.getResonanceGrDb (b);
     for (int b = 0; b < 5; ++b)
         m.resBand[b] = proc.getResonanceBandGrDb (b);
+    // 3-group GR from the 5-band API (review 3.8-(6)): Low =
+    // max(bands 0, 1), Mid = band 2, High = max(bands 3, 4).
+    m.res[0] = std::max (m.resBand[0], m.resBand[1]);
+    m.res[1] = m.resBand[2];
+    m.res[2] = std::max (m.resBand[3], m.resBand[4]);
     m.lev = proc.getLevelerGainDb();
     m.latency = proc.getLatencySamples();
     return m;
@@ -1179,12 +1248,13 @@ void testABSlots()
     setChoice (proc, "deesser_lookahead", 2);
     setParam (proc, "deesser_delta", 1.0f);
 
-    // First switch to B seeds B with the current state.
+    // First switch to B seeds B with the Default preset
+    // (review 3.8-(3)), not with the current state.
     proc.selectABSlot (1);
     CHECK (proc.getAbActiveSlot() == 1);
     CHECK (proc.hasAbSlot (0));
     CHECK (proc.hasAbSlot (1));
-    checkNear (getPlain (proc, "deesser_sensitivity"), 33.0f, 1e-3f, "B seeded from A");
+    checkNear (getPlain (proc, "deesser_sensitivity"), 40.0f, 1e-3f, "B seeded with Default");
 
     // Edit B; lookahead/delta edits are outside the A/B target
     // set and must survive switches as current values.
@@ -1206,6 +1276,67 @@ void testABSlots()
     proc.selectABSlot (0);
     checkNear (getPlain (proc, "deesser_sensitivity"), 77.0f, 1e-3f, "copy B->A");
     std::cout << "  [OK] A/B round-trip, lookahead/delta exclusion, copy\n";
+}
+
+void testAuditionExclusivity()
+{
+    // Review 3.1: audition-mode exclusivity is enforced by the
+    // processor, not only by the editor. Priority is Listen >
+    // D-Delta > R-Delta. Turning one on turns the others off.
+    SDVoiceAudioProcessor proc;
+    proc.prepareToPlay (kSampleRate, 512);
+
+    setParam (proc, "deesser_delta", 1.0f);
+    CHECK (getPlain (proc, "deesser_delta") > 0.5f);
+    setParam (proc, "resonance_delta", 1.0f);
+    CHECK (getPlain (proc, "resonance_delta") > 0.5f);
+    CHECK (getPlain (proc, "deesser_delta") < 0.5f);
+
+    setParam (proc, "deesser_listen", 1.0f);
+    CHECK (getPlain (proc, "deesser_listen") > 0.5f);
+    CHECK (getPlain (proc, "resonance_delta") < 0.5f);
+
+    setParam (proc, "deesser_delta", 1.0f);
+    CHECK (getPlain (proc, "deesser_delta") > 0.5f);
+    CHECK (getPlain (proc, "deesser_listen") < 0.5f);
+    std::cout << "  [OK] audition exclusivity (processor side)\n";
+}
+
+void testMonoBus()
+{
+    // Review 3.4: (mono, mono) buses are supported. With all
+    // stages off, mono in/out is bit-identical, including the
+    // bypass path.
+    SDVoiceAudioProcessor proc;
+    juce::AudioProcessor::BusesLayout mono;
+    mono.inputBuses.add (juce::AudioChannelSet::mono());
+    mono.outputBuses.add (juce::AudioChannelSet::mono());
+    CHECK (proc.setBusesLayout (mono));
+    proc.prepareToPlay (kSampleRate, 512);
+    CHECK (proc.getTotalNumInputChannels() == 1);
+    CHECK (proc.getTotalNumOutputChannels() == 1);
+
+    setParam (proc, "deesser", 0.0f);
+    setParam (proc, "resonance", 0.0f);
+    setParam (proc, "presence", 0.0f);
+    setParam (proc, "leveler", 0.0f);
+    setParam (proc, "plosive", 0.0f);
+    setParam (proc, "breath", 0.0f);
+    setParam (proc, "mono_low", 0.0f);
+
+    juce::AudioBuffer<float> buffer (1, 512);
+    juce::MidiBuffer midi;
+    fillSine (buffer, 0.25f, 1000.0);
+    juce::AudioBuffer<float> input (1, 512);
+    input.makeCopyOf (buffer);
+    proc.processBlock (buffer, midi);
+    CHECK (maxAbsDiff (buffer, input) == 0.0f);
+
+    juce::AudioBuffer<float> bypassed (1, 512);
+    bypassed.makeCopyOf (input);
+    proc.processBlockBypassed (bypassed, midi);
+    CHECK (maxAbsDiff (bypassed, input) == 0.0f);
+    std::cout << "  [OK] mono bus (process + bypass, bit-identical)\n";
 }
 
 void testStateV2AndV1Compat()
@@ -1468,6 +1599,8 @@ int main()
     testLevelerWiring();
     testAllParamsWiring();
     testABSlots();
+    testAuditionExclusivity();
+    testMonoBus();
     testStateV2AndV1Compat();
     testNonFiniteStateGuard();
     testPresetsComplete();
