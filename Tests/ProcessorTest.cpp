@@ -808,9 +808,9 @@ void testEditor()
     proc.prepareToPlay (kSampleRate, 512);
     auto editor = std::unique_ptr<juce::AudioProcessorEditor> (proc.createEditor());
     CHECK (editor != nullptr);
-    CHECK (editor->getWidth() == 720);
-    CHECK (editor->getHeight() == 560);
-    std::cout << "  [OK] editor created (720x560)\n";
+    CHECK (editor->getWidth() == 800);
+    CHECK (editor->getHeight() == 520);
+    std::cout << "  [OK] editor created (800x520)\n";
 
     // Every knob has double-click return enabled, set to its
     // parameter's default value (spec 6). Knobs carry their

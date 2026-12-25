@@ -93,6 +93,44 @@ public:
     // Leveler correction gain in dB (bipolar, -6..+6 display).
     float getLevelerGainDb() const noexcept { return levelerGainDb.load(std::memory_order_relaxed); }
 
+    // Peak readers that reset the held peak after reading so small
+    // audio blocks never drop transients between editor timer ticks.
+    float consumeInPeakDb() noexcept { return inPeakHoldDb.exchange(-100.0f, std::memory_order_relaxed); }
+    float consumeOutPeakDb() noexcept { return outPeakHoldDb.exchange(-100.0f, std::memory_order_relaxed); }
+
+    // Lock-free waveform / GR history frame pushed from processBlock
+    // every ~14.7 ms (2.4 s window / 163 columns).
+    struct WaveFrame
+    {
+        float prePeak = 0.0f;
+        float postPeak = 0.0f;
+        float deessGr = 0.0f;
+        float resMaxGr = 0.0f;
+        float pbGr = 0.0f;
+        float levDb = 0.0f;
+        float auditionAmp = 0.0f;
+    };
+
+    // Drains queued WaveFrames on the message thread. Returns the
+    // number of frames written into dst (at most maxCount).
+    int popWaveFrames(WaveFrame* dst, int maxCount) noexcept
+    {
+        if (dst == nullptr || maxCount <= 0)
+            return 0;
+        const int avail = waveFifo.getNumReady();
+        const int toRead = std::min(avail, maxCount);
+        if (toRead <= 0)
+            return 0;
+        int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
+        waveFifo.prepareToRead(toRead, start1, size1, start2, size2);
+        for (int i = 0; i < size1; ++i)
+            dst[i] = waveBuffer[static_cast<size_t>(start1 + i)];
+        for (int i = 0; i < size2; ++i)
+            dst[size1 + i] = waveBuffer[static_cast<size_t>(start2 + i)];
+        waveFifo.finishedRead(size1 + size2);
+        return size1 + size2;
+    }
+
     // A/B slots (processor-held, SD-EQ pattern). Slot 0 = A,
     // slot 1 = B. Switching stores the current parameter state
     // into the active slot first, then applies the target slot;
@@ -179,8 +217,11 @@ private:
     // is recorded and applied by handleAsyncUpdate().
     void reportLatency (int latency)
     {
-        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+            mm != nullptr && mm->isThisTheMessageThread())
+        {
             setLatencySamples (latency);
+        }
         else
         {
             pendingLatency_.store (latency, std::memory_order_relaxed);
@@ -191,10 +232,12 @@ private:
     // Audition exclusivity (review 3.1): when one of the three
     // audition toggles (Deesser Listen / Deesser Delta /
     // Resonance Delta) is turned on, the other two are turned
-    // off, so at most one audition tap is ever active. Runs on
-    // the processor side (not the editor), so host automation
-    // and the generic editor get the same behaviour.
-    void enforceAuditionExclusivityNow (const juce::String& changedID, float newNormalisedValue);
+    // off, so at most one audition tap is ever active. When called
+    // off the message thread (e.g. host automation on the audio
+    // thread), the winning toggle is recorded and applied via
+    // AsyncUpdater on the message thread.
+    void enforceAuditionExclusivity (const juce::String& changedID, float newValue);
+    void applyAuditionExclusivityForWinner (int winner);
     // If several audition toggles are on after a state restore
     // or slot apply, keep only the highest-priority one (listen
     // > deesser delta > resonance delta, matching the engine's
@@ -288,11 +331,12 @@ private:
     int bypassWritePos_ = 0;
     int bypassDelay_ = 0;
     int reportedLatency_ = -1;
-    // Latency reported to the host is applied on the message
-    // thread only (review 1.6): the audio thread records the
-    // pending value and triggers an async update; setLatencySamples
-    // must never be called from processBlock.
+    // Latency and audition exclusivity reported from the audio
+    // thread are applied on the message thread only inside
+    // handleAsyncUpdate().
     std::atomic<int> pendingLatency_ { -1 };
+    // 0 = none, 1 = Deesser Listen, 2 = Deesser Delta, 3 = Resonance Delta
+    std::atomic<int> pendingAuditionWinner_ { 0 };
     // Bypass delay crossfade (review 3.3-(a)): when the lookahead
     // latency changes during bypass, the bypass dry tap
     // crossfades from bypassDelayFrom_ to bypassDelay_ over 5 ms
@@ -320,12 +364,34 @@ private:
 
     std::atomic<float> inPeakDb { -100.0f };
     std::atomic<float> outPeakDb { -100.0f };
+    std::atomic<float> inPeakHoldDb { -100.0f };
+    std::atomic<float> outPeakHoldDb { -100.0f };
     std::atomic<float> grDb { 0.0f };
     std::atomic<float> plosiveGrDb { 0.0f };
     std::atomic<float> breathGrDb { 0.0f };
     std::array<std::atomic<float>, 5> resBandGrDb { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
     std::array<std::atomic<float>, 5> resBandLevelDb { { -120.0f, -120.0f, -120.0f, -120.0f, -120.0f } };
     std::atomic<float> levelerGainDb { 0.0f };
+
+    // Lock-free SPSC ring buffer for the editor waveform monitor.
+    static constexpr int kWaveFifoCapacity = 256;
+    juce::AbstractFifo waveFifo { kWaveFifoCapacity };
+    std::array<WaveFrame, kWaveFifoCapacity> waveBuffer {};
+    int waveSamplesPerCol_ = 706;
+    int waveSampleAccum_ = 0;
+    float wavePrePeakAccum_ = 0.0f;
+    float wavePostPeakAccum_ = 0.0f;
+    float waveAudPeakAccum_ = 0.0f;
+    void pushWaveFrame (const WaveFrame& frame) noexcept;
+    static void atomicMax (std::atomic<float>& target, float value) noexcept
+    {
+        float current = target.load (std::memory_order_relaxed);
+        while (value > current
+               && ! target.compare_exchange_weak (current, value,
+                                                  std::memory_order_relaxed,
+                                                  std::memory_order_relaxed))
+        {}
+    }
 
     // A/B slot snapshots (APVTS state copies) and the active
     // slot. Message-thread only (editor buttons, state

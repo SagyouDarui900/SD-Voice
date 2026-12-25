@@ -7,7 +7,7 @@
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8.0.6 (C++20)
-- **バージョン**: 0.2.1（2026-12-24 リリース）
+- **バージョン**: 0.2.2（2026-12-25 リリース）
 - **ライセンス**: AGPLv3（`LICENSE` を参照）。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.2.1 は AGPLv3 のまま配布します。商用ライセンスへの変更は今後の検討事項です（「ライセンス」を参照）。
 
 ## 主な機能
@@ -49,9 +49,9 @@
 - **Resonance Delta**
   - `Resonance Delta` を On にすると、共鳴抑制で除去した成分だけを出力し、共鳴だけが除かれているかを確認できます。`Resonance` が Off のときは無効化され、原音が出力されます。プリセット切替・A/B 切替・Custom 判定から除外されます。
 - **Resonance Advanced**
-  - OUTPUT セクションの `Resonance Advanced…` ボタンで開くパネルで、5 帯ごとの中心周波数移動量（`Freq Shift`、-12〜+12 半音）としきい値微調整（`Threshold Trim`、-12〜+12dB）の 10 個を調整できます。パネルには各帯の実中心周波数と、3 グループ（Low／Mid／High）の帯域とスライダの対応も表示されます。
+  - トップバーの `RES ADV.` ボタン、`[04] RESONANCE` セクション内の `ADV. (10)` ボタン、またはハニカム下部の `Q` セルから開くパネルで、5 帯ごとの中心周波数移動量（`Freq Shift`、-12〜+12 半音）としきい値微調整（`Threshold Trim`、-12〜+12dB）の 10 個を調整できます。パネルには各帯の実中心周波数と、3 グループ（Low／Mid／High）の帯域とスライダの対応も表示されます。
 - **共鳴抑制の 3 グループと 5 帯の対応**
-  - 3 つの Amount ノブは Low（350Hz／800Hz 帯）、Mid（1.8kHz 帯）、High（4kHz／11kHz 帯）のグループに対応します。グループ内に 2 帯ある場合、2 帯のうち小さい方（min）の量だけが適用されます。サイドバーの RES メーターは 5 帯それぞれの GR を表示します。
+  - 3 つの Amount ノブは Low（350Hz／800Hz 帯）、Mid（1.8kHz 帯）、High（4kHz／11kHz 帯）のグループに対応します。グループ内に 2 帯ある場合、2 帯のうち小さい方（min）の量だけが適用されます。右上の 7 セルハニカムで 5 帯それぞれの GR・最大 GR・Q 値を確認できます。
 - **Resonance Sharpness**
   - `Resonance Sharpness`（`1.0〜4.0 Q`、初期値 `1.0 Q`）は共鳴抑制の検出・減衰フィルタの Q です。Q を上げると帯域が狭くなり、隣接帯域への重なりが減ります。
 - **プレゼンス（Peaking EQ）**
@@ -78,7 +78,7 @@
 2. `Deesser Freq` で歯擦音の検出中心周波数を、`Deesser Sensitivity` で検出感度を調整します。
 3. `Deesser Max Reduction` で 1 回の歯擦音での最大低減量を制限します。
 4. `Deesser Delta` を On にして、除去成分だけを聴いて調整を確認できます。
-5. `Resonance Low / Mid / High Amount` で各帯の抑制量を、`Resonance Threshold` で検出のしきい値を調整します。サイドバーの RES 350／800／1.8K／4K／11K メーターで各帯の GR を確認できます。
+5. `Resonance Low / Mid / High Amount` で各帯の抑制量を、`Resonance Threshold` で検出のしきい値を調整します。右上のハニカム（350／800／1.8k／4k／11k）で各帯の GR を確認できます。
 6. `Presence Freq` と `Presence Gain` で声の聞き取りやすさを調整します。
 7. `Leveler Mode`（Vocal / Fast）と `Leveler Strength`、`Leveler Max Correction`、`Leveler Spill` で区間ごとの音量差を均します。補正量は TONE & LEVEL セクション右端の双極メーター（-6〜0〜+6dB）で確認できます。
 8. `A` / `B` ボタンで 2 つの設定を切り替えて比較し、`Copy` ボタンで現在の設定を相手スロットへ複製できます。
@@ -92,11 +92,11 @@
 | ダブルクリック | パラメータを初期値へ戻す |
 | ノブ下の値ボックスへの数値入力 | パラメータ値のキーボード入力 |
 | `A` / `B` ボタン | 2 つの設定スナップショットを切り替えて比較（ホストへのオートメーション通知なし） |
-| ウィンドウ右下隅のドラッグ | アスペクト比（`720:560`）を保持したリサイズ（`540×420` 〜 `1440×1120`） |
+| ウィンドウ右下隅のドラッグ | アスペクト比（`800:520`）を保持したリサイズ（`720×468` 〜 `1600×1040`） |
 
 ## パラメータ一覧
 
-すべてのパラメータは DAW のオートメーションおよびプロジェクト保存に対応しています。ただし `Deesser Lookahead` は自動化できません。`Deesser Lookahead`、`Deesser Delta`、`Deesser Listen`、`Resonance Delta` はプリセット切替で上書きされません。Resonance Advanced の 10 個（36〜45）は OUTPUT セクションの `Resonance Advanced…` ボタンで開くパネルで調整します。
+すべてのパラメータは DAW のオートメーションおよびプロジェクト保存に対応しています。ただし `Deesser Lookahead` は自動化できません。`Deesser Lookahead`、`Deesser Delta`、`Deesser Listen`、`Resonance Delta` はプリセット切替で上書きされません。Resonance Advanced の 10 個（36〜45）はトップバーの `RES ADV.`、`[04] RESONANCE` の `ADV. (10)`、またはハニカム下部の `Q` セルから開くパネルで調整します。
 
 | # | パラメータ ID | 表示名 | 範囲 / 選択肢 | 初期値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -168,7 +168,7 @@
 
 #### インストーラー版（推奨）
 
-1. GitHub の Releases ページから `SD-Voice-v0.2.1-win64-setup.exe` をダウンロードして実行します。
+1. GitHub の Releases ページから `SD-Voice-v0.2.2-win64-setup.exe` をダウンロードして実行します。
 2. インストーラーが `SD-Voice.vst3` を次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -178,7 +178,7 @@
 
 #### ZIP 版（手動配置）
 
-1. GitHub の Releases ページから `SD-Voice-v0.2.1-win64-vst3.zip` をダウンロードします。
+1. GitHub の Releases ページから `SD-Voice-v0.2.2-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Voice.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -240,7 +240,8 @@ SD-Voice/
 │   ├── PluginEditor.*       # GUI エディタ
 │   ├── PluginProcessor.*    # オーディオプロセッサ・APVTS
 │   └── ui/
-│       └── SDCommonUI.h     # SD シリーズ共通 UI
+│       ├── SDBgaUI.h        # SD-Voice BGA UI 描画ヘルパー
+│       └── SDCommonUI.h     # SD シリーズ共通 UI マスター（SD-Voice では未使用・同期用保持）
 └── Tests/
     ├── VoiceEngineTest.cpp
     ├── VoicePerfTest.cpp    # CPU 測定（48kHz / 512、VM 計測）

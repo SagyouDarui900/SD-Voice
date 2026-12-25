@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Voice VERSION 0.2.1 LANGUAGES C CXX)
+project(SD-Voice VERSION 0.2.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,7 +18,7 @@ option(SD_VOICE_COPY_AFTER_BUILD "Copy VST3 plugin after build" OFF)
 
 juce_add_plugin(SD-Voice
     COMPANY_NAME "SD-Audio"
-    VERSION 0.2.1
+    VERSION 0.2.2
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -45,6 +45,7 @@ target_sources(SD-Voice PRIVATE
     Source/PluginEditor.h
     Source/PluginEditor.cpp
     Source/VoiceEngine.h
+    Source/ui/SDBgaUI.h
     Source/ui/SDCommonUI.h
 )
 
@@ -112,6 +113,7 @@ target_sources(ProcessorTest PRIVATE
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/VoiceEngine.h
+    Source/ui/SDBgaUI.h
     Source/ui/SDCommonUI.h
 )
 

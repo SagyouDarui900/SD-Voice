@@ -3,10 +3,6 @@
 
 namespace
 {
-// Shared Y2K typefaces (review 2.8-(b)): one creation each,
-// shared by the knob/button LookAndFeels and the editor's own
-// drawn text. Function-local statics: created on first use
-// (message thread) and never destroyed before shutdown.
 juce::Typeface::Ptr sharedDisplayTypeface()
 {
     static juce::Typeface::Ptr t = juce::Typeface::createSystemTypefaceFor (
@@ -14,323 +10,481 @@ juce::Typeface::Ptr sharedDisplayTypeface()
     return t;
 }
 
-juce::Typeface::Ptr sharedMonoTypeface()
+juce::Font makeMonoBold (float height)
 {
-    static juce::Typeface::Ptr t = juce::Typeface::createSystemTypefaceFor (
-        BinaryData::ShareTechMonoRegular_ttf, BinaryData::ShareTechMonoRegular_ttfSize);
-    return t;
+    return juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(),
+                                          height, juce::Font::bold));
+}
+
+juce::Font makeUiBold (float height)
+{
+    return juce::Font (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(),
+                                          height, juce::Font::bold));
+}
+
+sd::bga::ValueFormat knobValueFormat (const juce::String& paramId) noexcept
+{
+    if (paramId == SDVoiceAudioProcessor::paramInputGain
+        || paramId == SDVoiceAudioProcessor::paramPresenceGain
+        || paramId == SDVoiceAudioProcessor::paramOutputGain)
+        return sd::bga::ValueFormat::Db1Signed;
+    if (paramId == SDVoiceAudioProcessor::paramDeesserFreq
+        || paramId == SDVoiceAudioProcessor::paramPresenceFreq)
+        return sd::bga::ValueFormat::FreqHzK;
+    if (paramId == SDVoiceAudioProcessor::paramMonoLowFreq)
+        return sd::bga::ValueFormat::HzInt;
+    if (paramId == SDVoiceAudioProcessor::paramDeesserRelease
+        || paramId == SDVoiceAudioProcessor::paramResonanceRelease)
+        return sd::bga::ValueFormat::MsInt;
+    if (paramId == SDVoiceAudioProcessor::paramResonanceThreshold
+        || paramId == SDVoiceAudioProcessor::paramLevelerSpill)
+        return sd::bga::ValueFormat::Db0;
+    if (paramId == SDVoiceAudioProcessor::paramMix)
+        return sd::bga::ValueFormat::Percent0;
+    if (paramId == SDVoiceAudioProcessor::paramResonanceSharpness)
+        return sd::bga::ValueFormat::Q1;
+    if (paramId == SDVoiceAudioProcessor::paramDeesserMaxReduction
+        || paramId == SDVoiceAudioProcessor::paramResonanceMaxReduction
+        || paramId == SDVoiceAudioProcessor::paramLevelerMaxCorrection)
+        return sd::bga::ValueFormat::Db1;
+    return sd::bga::ValueFormat::Percent1;
+}
+
+void setupKnob (juce::Slider& s, const juce::String& paramId)
+{
+    s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+    s.setRotaryParameters (sd::bga::kKnobStartAngle, sd::bga::kKnobEndAngle, true);
+    s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 50, 16);
+    s.setMouseDragSensitivity (130);
+    s.setComponentID (paramId);
+}
+
+std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
+attachKnob (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId,
+            juce::Slider& knob, bool applyCompactFormat = true)
+{
+    auto attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        apvts, paramId, knob);
+    if (auto* param = apvts.getParameter (paramId))
+        knob.setDoubleClickReturnValue (
+            true, param->convertFrom0to1 (param->getDefaultValue()));
+    // SliderAttachment's constructor overwrites textFromValueFunction and
+    // valueFromTextFunction with param.getText / getValueForText. Re-install
+    // our compact BGA formatter and flexible parser AFTER creating it.
+    if (applyCompactFormat)
+    {
+        const auto fmt = knobValueFormat (paramId);
+        knob.textFromValueFunction = [fmt] (double v)
+        {
+            return sd::bga::formatCompactValue (v, fmt);
+        };
+        knob.valueFromTextFunction = [] (const juce::String& text)
+        {
+            return sd::bga::parseCompactValue (text);
+        };
+        knob.updateText();
+    }
+    return attachment;
+}
+
+void setupFlatButton (juce::Button& b, bool isToggle = false)
+{
+    b.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    if (isToggle)
+        b.getProperties().set ("flatToggle", true);
+}
+
+void drawOutlinedLogo (juce::Graphics& g, float x, float y, float sc)
+{
+    const auto& p = sd::bga::kPalette;
+    const juce::Font font (juce::FontOptions (sharedDisplayTypeface()).withHeight (20.0f * sc));
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (font, "SD-VOICE", x, y + 18.0f * sc);
+    juce::Path logoPath;
+    ga.createPath (logoPath);
+    g.setColour (p.accent);
+    g.strokePath (logoPath, juce::PathStrokeType (std::max (2.0f, 3.6f * sc),
+                                                    juce::PathStrokeType::mitered));
+    g.setColour (p.bgBase);
+    g.fillPath (logoPath);
+}
+
+void drawInlineGrBar (juce::Graphics& g, float x, float y, float w, float h,
+                      float grDb, juce::Colour fillCol, float sc,
+                      const juce::Font& monoF, float valW, bool showUnit)
+{
+    const auto& p = sd::bga::kPalette;
+    const float border = std::max (0.8f, 1.0f * sc);
+    g.setColour (p.dimBg);
+    g.fillRect (x, y, w, h);
+    const float frac = juce::jlimit (0.0f, 1.0f, grDb / 12.0f);
+    if (frac > 0.005f)
+    {
+        g.setColour (fillCol);
+        g.fillRect (x, y, w * frac, h);
+    }
+    g.setColour (p.inkBlack);
+    g.drawRect (x, y, w, h, border);
+
+    const float v = sd::bga::zeroRounded (std::max (0.0f, grDb));
+    const juce::String txt = "-" + juce::String (v, 1) + (showUnit ? " dB" : "");
+    g.setColour (p.inkBlack);
+    g.setFont (monoF);
+    g.drawText (txt, juce::Rectangle<float> (x + w + 3.0f * sc, y - 3.0f * sc, valW, h + 6.0f * sc),
+                juce::Justification::centredRight, false);
 }
 } // namespace
 
-SDVoiceAudioProcessorEditor::KnobLookAndFeel::KnobLookAndFeel()
+// ---------------------------------------------------------------------------
+// BgaKnobLookAndFeel
+// ---------------------------------------------------------------------------
+SDVoiceAudioProcessorEditor::BgaKnobLookAndFeel::BgaKnobLookAndFeel()
 {
+    const auto& p = sd::bga::kPalette;
+    // CRITICAL: LookAndFeel_V4 defaults to dark-theme white text! Explicitly
+    // set light-theme colours so knob value boxes and direct-edit TextEditors
+    // are always crisp dark ink on white.
+    setColour (juce::Slider::textBoxTextColourId, p.inkBlack);
+    setColour (juce::Slider::textBoxBackgroundColourId, p.bgBase);
+    setColour (juce::Slider::textBoxOutlineColourId, p.lineMuted);
+    setColour (juce::Slider::textBoxHighlightColourId, p.accent4);
+    setColour (juce::Label::textColourId, p.inkBlack);
+    setColour (juce::Label::backgroundColourId, p.bgBase);
+    setColour (juce::Label::outlineColourId, p.lineMuted);
+    setColour (juce::Label::textWhenEditingColourId, p.inkBlack);
+    setColour (juce::Label::backgroundWhenEditingColourId, p.accent4);
+    setColour (juce::Label::outlineWhenEditingColourId, p.inkBlack);
+    setColour (juce::TextEditor::textColourId, p.inkBlack);
+    setColour (juce::TextEditor::backgroundColourId, p.accent4);
+    setColour (juce::TextEditor::outlineColourId, p.inkBlack);
+    setColour (juce::TextEditor::focusedOutlineColourId, p.accent);
+    setColour (juce::TextEditor::highlightColourId, p.accent3);
+    setColour (juce::TextEditor::highlightedTextColourId, p.inkBlack);
+    setColour (juce::CaretComponent::caretColourId, p.inkBlack);
 }
 
-juce::Font SDVoiceAudioProcessorEditor::KnobLookAndFeel::getLabelFont (juce::Label& label)
+juce::Font SDVoiceAudioProcessorEditor::BgaKnobLookAndFeel::getLabelFont (juce::Label& label)
 {
-    // Knob value box: mono Y2K face, sized to the box height
-    // with the SD-series 10.5 px floor.
-    const float h = juce::jmax (10.5f, static_cast<float> (label.getHeight()) * 0.85f);
-    return juce::Font (juce::FontOptions (sharedMonoTypeface()).withHeight (h));
+    const float h = sd::bga::fontPx (9.8f, scaleFactor);
+    juce::ignoreUnused (label);
+    return makeMonoBold (h);
 }
 
-// Text-box layout (review 2.1 / 2.8-(d)): the box is 64 * sc
-// wide and max(12, 12 * sc) high, centred below the 44 * sc
-// rotary. The component is 64 * sc wide (see layoutControls),
-// so the box fits inside it; the size is computed here from
-// scaleFactor so setTextBoxStyle is called once (in setupKnob)
-// instead of on every resize.
-juce::Slider::SliderLayout SDVoiceAudioProcessorEditor::KnobLookAndFeel::getSliderLayout (juce::Slider& slider)
+juce::Slider::SliderLayout SDVoiceAudioProcessorEditor::BgaKnobLookAndFeel::getSliderLayout (
+    juce::Slider& slider)
 {
     juce::Slider::SliderLayout layout;
     const auto bounds = slider.getLocalBounds();
+    if (slider.getSliderStyle() != juce::Slider::RotaryVerticalDrag)
+        return juce::LookAndFeel_V4::getSliderLayout (slider);
+
     const float sc = scaleFactor;
-    const int tbW = static_cast<int> (std::round (64.0f * sc));
-    const int tbH = std::max (12, static_cast<int> (std::round (12.0f * sc)));
-    layout.textBoxBounds.setBounds ((bounds.getWidth() - tbW) / 2,
-                                    bounds.getHeight() - tbH, tbW, tbH);
-    // Rotary area: the 44 * sc square centred above the box.
-    const int knobW = static_cast<int> (std::round (44.0f * sc));
-    layout.sliderBounds.setBounds ((bounds.getWidth() - knobW) / 2, 0,
-                                   knobW, bounds.getHeight() - tbH);
+    const int tbW = std::min (bounds.getWidth(), std::max (38, static_cast<int> (std::round (50.0f * sc))));
+    const int tbH = std::max (13, static_cast<int> (std::round (16.0f * sc)));
+    const int rotaryH = std::max (16, bounds.getHeight() - tbH - static_cast<int> (std::round (2.0f * sc)));
+    const int rotaryW = std::min (bounds.getWidth(), static_cast<int> (std::round (42.0f * sc)));
+
+    layout.sliderBounds.setBounds ((bounds.getWidth() - rotaryW) / 2, 0, rotaryW, rotaryH);
+    layout.textBoxBounds.setBounds ((bounds.getWidth() - tbW) / 2, bounds.getHeight() - tbH, tbW, tbH);
     return layout;
 }
 
-void SDVoiceAudioProcessorEditor::KnobLookAndFeel::drawRotarySlider (
+void SDVoiceAudioProcessorEditor::BgaKnobLookAndFeel::drawRotarySlider (
     juce::Graphics& g, int x, int y, int width, int height,
     float sliderPosProportional, float, float, juce::Slider& slider)
 {
-    // The knob centre is snapped to a physical pixel centre via
-    // drawKnob's renderScale argument (SDCommonUI), so the dot
-    // ring and pointer stay symmetric at non-integer display
-    // scales. Bipolar knobs (Input Gain, Presence Gain, Output
-    // Gain) light from their zero position and get the centre
-    // tick marker. The rotary is drawn as a 44 * sc square
-    // centred in the 64 * sc-wide slider bounds (the extra width
-    // is the value box, see getSliderLayout).
     const float renderScale = juce::jmax (1.0f,
         juce::Component::getApproximateScaleFactorForComponent (&slider));
     const auto id = slider.getComponentID();
     const bool bipolar = id == SDVoiceAudioProcessor::paramInputGain
         || id == SDVoiceAudioProcessor::paramPresenceGain
         || id == SDVoiceAudioProcessor::paramOutputGain;
-    // Normalised position of 0 dB: Input Gain -24..+24 -> 0.5,
-    // Presence Gain -6..+6 -> 0.5, Output Gain -24..+12 -> 2/3.
     const float bipolarCenter = (id == SDVoiceAudioProcessor::paramOutputGain)
         ? (24.0f / 36.0f) : 0.5f;
+
     const float side = std::min (static_cast<float> (width), static_cast<float> (height));
     const float kx = static_cast<float> (x) + (static_cast<float> (width) - side) * 0.5f;
     const float ky = static_cast<float> (y) + (static_cast<float> (height) - side) * 0.5f;
-    sd::ui::drawKnob (g, juce::Rectangle<float> { kx, ky, side, side },
-                      sliderPosProportional,
-                      slider.isMouseOverOrDragging(), slider.isMouseButtonDown(),
-                      slider.isEnabled(), bipolar, bipolarCenter, renderScale);
+
+    sd::bga::drawRotaryKnob (g, { kx, ky, side, side },
+                             sliderPosProportional,
+                             slider.isMouseOverOrDragging(),
+                             slider.isMouseButtonDown(),
+                             slider.isEnabled(),
+                             bipolar, bipolarCenter, renderScale);
 }
 
-SDVoiceAudioProcessorEditor::ButtonLookAndFeel::ButtonLookAndFeel()
+void SDVoiceAudioProcessorEditor::BgaKnobLookAndFeel::drawLinearSlider (
+    juce::Graphics& g, int x, int y, int width, int height,
+    float sliderPos, float, float,
+    const juce::Slider::SliderStyle, juce::Slider& slider)
 {
+    const auto& p = sd::bga::kPalette;
+    const float trackH = std::max (4.0f, 6.0f * scaleFactor);
+    const float ty = static_cast<float> (y) + (static_cast<float> (height) - trackH) * 0.5f;
+    const float fx = static_cast<float> (x);
+    const float fw = static_cast<float> (width);
+
+    // Track background
+    g.setColour (p.dimBg);
+    g.fillRect (fx, ty, fw, trackH);
+    // Centre 0 marker
+    const float midX = fx + fw * 0.5f;
+    g.setColour (p.lineMuted);
+    g.fillRect (midX - 0.5f, ty - 2.0f, 1.0f, trackH + 4.0f);
+    // Active bar from centre to thumb
+    const float clampedPos = juce::jlimit (fx, fx + fw, sliderPos);
+    const float fillX = std::min (midX, clampedPos);
+    const float fillW = std::abs (clampedPos - midX);
+    g.setColour (slider.isEnabled() ? p.accent : p.lineMuted);
+    g.fillRect (fillX, ty, fillW, trackH);
+    // Track border
+    g.setColour (slider.isEnabled() ? p.inkBlack : p.lineMuted);
+    g.drawRect (fx, ty, fw, trackH, 1.0f);
+
+    // Square flat thumb
+    const float thumbW = std::max (6.0f, 8.0f * scaleFactor);
+    const float thumbH = std::max (12.0f, 14.0f * scaleFactor);
+    const float tx = clampedPos - thumbW * 0.5f;
+    const float thY = static_cast<float> (y) + (static_cast<float> (height) - thumbH) * 0.5f;
+    g.setColour (slider.isEnabled() ? p.inkBlack : p.lineMuted);
+    g.fillRect (tx, thY, thumbW, thumbH);
+    g.setColour (slider.isEnabled() ? p.accent : p.dimBg);
+    g.drawRect (tx, thY, thumbW, thumbH, 1.0f);
 }
 
-juce::Font SDVoiceAudioProcessorEditor::ButtonLookAndFeel::getComboBoxFont (juce::ComboBox& cb)
+// ---------------------------------------------------------------------------
+// BgaButtonLookAndFeel (zero withAlpha fills)
+// ---------------------------------------------------------------------------
+SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::BgaButtonLookAndFeel()
 {
-    return juce::Font (juce::FontOptions (sharedMonoTypeface()).withHeight (
-        juce::jlimit (10.5f, 14.0f * scaleFactor, static_cast<float> (cb.getHeight()) * 0.68f)));
+    const auto& p = sd::bga::kPalette;
+    setColour (juce::Slider::textBoxTextColourId, p.inkBlack);
+    setColour (juce::Slider::textBoxBackgroundColourId, p.bgBase);
+    setColour (juce::Slider::textBoxOutlineColourId, p.lineMuted);
+    setColour (juce::Slider::textBoxHighlightColourId, p.accent4);
+    setColour (juce::TextEditor::highlightedTextColourId, p.inkBlack);
+    setColour (juce::ComboBox::backgroundColourId, p.bgBase);
+    setColour (juce::ComboBox::textColourId, p.inkBlack);
+    setColour (juce::ComboBox::outlineColourId, p.inkBlack);
+    setColour (juce::ComboBox::arrowColourId, p.inkBlack);
+    setColour (juce::PopupMenu::backgroundColourId, p.bgBase);
+    setColour (juce::PopupMenu::textColourId, p.inkBlack);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, p.accent);
+    setColour (juce::PopupMenu::highlightedTextColourId, p.inkBlack);
 }
 
-juce::Font SDVoiceAudioProcessorEditor::ButtonLookAndFeel::getPopupMenuFont()
+void SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::drawToggleButton (
+    juce::Graphics& g, juce::ToggleButton& button,
+    bool shouldDrawButtonAsHighlighted, bool)
 {
-    return juce::Font (juce::FontOptions (sharedMonoTypeface()).withHeight (13.0f * popupScale));
-}
-
-namespace
-{
-// Abbreviates a toggle-button label when the measured width
-// does not fit the text rect (review 2.1): the map covers the
-// labels known to overflow at the minimum editor size.
-juce::String abbreviateToggleLabel (const juce::String& text)
-{
-    if (text == "Resonance") return "Res.";
-    if (text == "Mono Low") return "Mono";
-    if (text == "Presence") return "Pres.";
-    return text;
-}
-} // namespace
-
-void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawToggleButton (
-    juce::Graphics& g, juce::ToggleButton& button, bool shouldDrawButtonAsHighlighted, bool)
-{
-    // SD-series module switch: white face, mainAccent frame,
-    // triangle marker in the top-right corner (filled = On,
-    // outline = Off). A/B slot buttons are ToggleButtons with
-    // the "abSlot" property and fill with the accent while
-    // active instead.
-    const auto& p = sd::ui::kPalette;
+    const auto& p = sd::bga::kPalette;
     const auto bounds = button.getLocalBounds().toFloat();
     const bool on = button.getToggleState();
     const bool enabled = button.isEnabled();
-    const bool abSlot = static_cast<bool> (button.getProperties().getWithDefault ("abSlot", false));
-    const float sc = juce::jmax (0.75f, bounds.getHeight() / 20.0f);
+    const bool isAud = static_cast<bool> (button.getProperties().getWithDefault ("auditionBtn", false));
+    const bool isAb = static_cast<bool> (button.getProperties().getWithDefault ("abSlot", false));
 
-    if (abSlot && on)
+    juce::Colour bg = p.bgBase;
+    juce::Colour fg = p.inkBlack;
+    juce::Colour border = p.inkBlack;
+
+    if (! enabled)
     {
-        g.setColour (p.mainAccent);
-        g.fillRect (bounds);
-        // Active A/B text is dark brown on the accent fill
-        // (review 2.4, 5.61:1 by the WCAG relative-luminance
-        // formula); white on orange was ~2.3:1.
-        g.setColour (p.textMain);
+        bg = p.dimBg;
+        fg = p.textMuted;
+        border = p.lineMuted;
+    }
+    else if (on)
+    {
+        if (isAud)
+        {
+            bg = p.inkBlack;
+            fg = p.accent;
+            border = p.inkBlack;
+        }
+        else
+        {
+            bg = p.accent;
+            fg = p.inkBlack;
+            border = p.inkBlack;
+        }
+    }
+    else if (shouldDrawButtonAsHighlighted)
+    {
+        border = p.accent;
+    }
+
+    g.setColour (bg);
+    g.fillRect (bounds);
+    g.setColour (border);
+    g.drawRect (bounds, 1.0f);
+
+    const float baseH = isAb ? 11.0f : 9.8f;
+    const auto font = isAb
+        ? juce::Font (juce::FontOptions (sharedDisplayTypeface()).withHeight (sd::bga::fontPx (baseH, scaleFactor)))
+        : makeUiBold (sd::bga::fontPx (baseH, scaleFactor));
+    g.setFont (font);
+    g.setColour (fg);
+    g.drawFittedText (button.getButtonText(), button.getLocalBounds().reduced (2, 0),
+                      juce::Justification::centred, 1, 0.88f);
+}
+
+void SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::drawButtonBackground (
+    juce::Graphics& g, juce::Button& button, const juce::Colour&,
+    bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
+{
+    const auto& p = sd::bga::kPalette;
+    const auto bounds = button.getLocalBounds().toFloat();
+    const bool enabled = button.isEnabled();
+    const bool activeOn = static_cast<bool> (button.getProperties().getWithDefault ("activeOn", false));
+
+    juce::Colour bg = p.bgBase;
+    juce::Colour border = p.inkBlack;
+
+    if (! enabled)
+    {
+        bg = p.dimBg;
+        border = p.lineMuted;
+    }
+    else if (activeOn || shouldDrawButtonAsDown)
+    {
+        bg = p.accent;
+        border = p.inkBlack;
+    }
+    else if (shouldDrawButtonAsHighlighted)
+    {
+        border = p.accent;
+    }
+
+    g.setColour (bg);
+    g.fillRect (bounds);
+    g.setColour (border);
+    g.drawRect (bounds, 1.0f);
+}
+
+void SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::drawButtonText (
+    juce::Graphics& g, juce::TextButton& button, bool, bool)
+{
+    const auto& p = sd::bga::kPalette;
+    const bool enabled = button.isEnabled();
+    g.setColour (enabled ? p.inkBlack : p.textMuted);
+    g.setFont (makeUiBold (sd::bga::fontPx (9.8f, scaleFactor)));
+    g.drawFittedText (button.getButtonText(), button.getLocalBounds().reduced (2, 0),
+                      juce::Justification::centred, 1, 0.88f);
+}
+
+void SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::drawComboBox (
+    juce::Graphics& g, int width, int height, bool,
+    int, int, int, int, juce::ComboBox& box)
+{
+    const auto& p = sd::bga::kPalette;
+    const auto bounds = juce::Rectangle<float> (0.0f, 0.0f,
+                                                static_cast<float> (width),
+                                                static_cast<float> (height));
+    const bool enabled = box.isEnabled();
+    const bool hovered = box.isMouseOver (true);
+
+    g.setColour (enabled ? p.bgBase : p.dimBg);
+    g.fillRect (bounds);
+    g.setColour (! enabled ? p.lineMuted : (hovered ? p.accent : p.inkBlack));
+    g.drawRect (bounds, 1.0f);
+
+    // Small crisp downward triangle arrow on the right
+    const float aw = 5.0f * scaleFactor;
+    const float ah = 3.5f * scaleFactor;
+    const float ax = static_cast<float> (width) - aw - 4.0f * scaleFactor;
+    const float ay = (static_cast<float> (height) - ah) * 0.5f;
+    juce::Path tri;
+    tri.startNewSubPath (ax, ay);
+    tri.lineTo (ax + aw, ay);
+    tri.lineTo (ax + aw * 0.5f, ay + ah);
+    tri.closeSubPath();
+    g.setColour (enabled ? p.inkBlack : p.textMuted);
+    g.fillPath (tri);
+}
+
+void SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::positionComboBoxText (
+    juce::ComboBox& box, juce::Label& label)
+{
+    const int arrowSpace = std::max (10, static_cast<int> (std::round (13.0f * scaleFactor)));
+    label.setBounds (3, 1, std::max (4, box.getWidth() - arrowSpace - 2), std::max (4, box.getHeight() - 2));
+    label.setFont (getComboBoxFont (box));
+    label.setMinimumHorizontalScale (0.75f);
+}
+
+juce::Font SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::getComboBoxFont (juce::ComboBox& cb)
+{
+    const float h = sd::bga::fontPx (cb.getHeight() > 19.0f * scaleFactor ? 10.6f : 9.8f, scaleFactor);
+    return makeUiBold (h);
+}
+
+juce::Font SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::getPopupMenuFont()
+{
+    return makeUiBold (std::max (10.0f, 11.5f * popupScale));
+}
+
+void SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::drawPopupMenuBackground (
+    juce::Graphics& g, int width, int height)
+{
+    const auto& p = sd::bga::kPalette;
+    g.fillAll (p.bgBase);
+    g.setColour (p.inkBlack);
+    g.drawRect (0, 0, width, height, 1);
+}
+
+void SDVoiceAudioProcessorEditor::BgaButtonLookAndFeel::drawPopupMenuItem (
+    juce::Graphics& g, const juce::Rectangle<int>& area,
+    bool isSeparator, bool isActive, bool isHighlighted,
+    bool isTicked, bool,
+    const juce::String& text, const juce::String&,
+    const juce::Drawable*, const juce::Colour*)
+{
+    const auto& p = sd::bga::kPalette;
+    if (isSeparator)
+    {
+        g.setColour (p.lineMuted);
+        g.fillRect (area.getX() + 4, area.getCentreY(), area.getWidth() - 8, 1);
+        return;
+    }
+
+    if (isHighlighted && isActive)
+    {
+        g.setColour (p.accent);
+        g.fillRect (area);
+    }
+    else if (isTicked)
+    {
+        g.setColour (p.accent4);
+        g.fillRect (area);
     }
     else
     {
-        g.setColour (p.baseBg);
-        g.fillRect (bounds);
-        g.setColour (enabled ? p.mainAccent : p.borderLine);
-        g.drawRect (bounds, sd::ui::kFrameLine);
-        g.setColour (enabled ? p.textMain : p.textDisabled);
+        g.setColour (p.bgBase);
+        g.fillRect (area);
     }
-    // Hover feedback (review 2.4): a low-alpha accent tint
-    // over the face. Applied after the base fill so it tints
-    // both the white face and the active accent fill.
-    if (shouldDrawButtonAsHighlighted && enabled)
-    {
-        g.setColour (p.mainAccent.withAlpha (0.15f));
-        g.fillRect (bounds);
-        g.setColour (abSlot && on ? p.textMain : (enabled ? p.textMain : p.textDisabled));
-    }
-    const juce::Font buttonFont (juce::FontOptions (sharedDisplayTypeface())
-        .withHeight (std::max (10.5f, 12.0f * sc)));
-    g.setFont (buttonFont);
-    // The text rect trims the triangle marker area on the right
-    // (review 2.1): the marker is 9 * sc wide plus a 2 * sc gap.
-    // A/B slot buttons have no marker, so they keep the full rect.
-    auto textBounds = bounds;
-    if (! abSlot)
-    {
-        const float trim = 9.0f * sc + 2.0f * sc;
-        textBounds.removeFromRight (trim);
-    }
-    juce::String text = button.getButtonText();
-    if (! abSlot && buttonFont.getStringWidthFloat (text) > textBounds.getWidth())
-        text = abbreviateToggleLabel (text);
-    g.drawText (text, textBounds, juce::Justification::centred, true);
 
-    if (! abSlot)
-    {
-        // Top-right triangle marker (SD-series single-action /
-        // state marker): right triangle in the corner pocket.
-        const float m = 9.0f * sc;
-        juce::Path tri;
-        tri.startNewSubPath (bounds.getRight() - m, bounds.getY() + 1.0f);
-        tri.lineTo (bounds.getRight() - 1.0f, bounds.getY() + 1.0f);
-        tri.lineTo (bounds.getRight() - 1.0f, bounds.getY() + m);
-        tri.closeSubPath();
-        g.setColour (enabled ? p.mainAccent : p.borderLine);
-        if (on)
-            g.fillPath (tri);
-        else
-            g.strokePath (tri, juce::PathStrokeType (1.2f * sc));
-    }
+    g.setColour (! isActive ? p.textMuted : p.inkBlack);
+    g.setFont (getPopupMenuFont());
+    g.drawText (text, area.reduced (8, 0), juce::Justification::centredLeft, true);
 }
 
-void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawButtonBackground (
-    juce::Graphics& g, juce::Button& button, const juce::Colour&, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
-{
-    const auto& p = sd::ui::kPalette;
-    const auto bounds = button.getLocalBounds().toFloat();
-    const float sc = juce::jmax (0.75f, bounds.getHeight() / 22.0f);
-    g.setColour (shouldDrawButtonAsDown ? p.subDecor : p.baseBg);
-    g.fillRect (bounds);
-    // Hover feedback (review 2.4): a low-alpha accent tint over
-    // the face, matching drawToggleButton.
-    if (shouldDrawButtonAsHighlighted && button.isEnabled())
-    {
-        g.setColour (p.mainAccent.withAlpha (0.15f));
-        g.fillRect (bounds);
-    }
-    g.setColour (p.mainAccent);
-    g.drawRect (bounds, sd::ui::kFrameLine);
-    // Single-action marker: filled triangle in the top-right
-    // corner (SD-Blast RND pattern).
-    if (static_cast<bool> (button.getProperties().getWithDefault ("singleAction", false)))
-    {
-        const float m = 9.0f * sc;
-        juce::Path tri;
-        tri.startNewSubPath (bounds.getRight() - m, bounds.getY() + 1.0f);
-        tri.lineTo (bounds.getRight() - 1.0f, bounds.getY() + 1.0f);
-        tri.lineTo (bounds.getRight() - 1.0f, bounds.getY() + m);
-        tri.closeSubPath();
-        g.setColour (p.mainAccent);
-        g.fillPath (tri);
-    }
-}
-
-void SDVoiceAudioProcessorEditor::ButtonLookAndFeel::drawButtonText (
-    juce::Graphics& g, juce::TextButton& button, bool, bool)
-{
-    const auto& p = sd::ui::kPalette;
-    const float sc = juce::jmax (0.75f, static_cast<float> (button.getHeight()) / 22.0f);
-    g.setColour (button.isEnabled() ? p.textMain : p.textDisabled);
-    g.setFont (juce::Font (juce::FontOptions (sharedDisplayTypeface())
-        .withHeight (std::max (10.5f, 12.0f * sc))));
-    g.drawText (button.getButtonText(), button.getLocalBounds(),
-                juce::Justification::centred, true);
-}
-
-namespace
-{
-void setupKnob (juce::Slider& s)
-{
-    s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-    s.setRotaryParameters (sd::ui::kKnobStartAngle, sd::ui::kKnobEndAngle, true);
-    // Set once here (review 2.8-(d)): the scaled box rect is
-    // computed by KnobLookAndFeel::getSliderLayout, so the style
-    // is not re-applied on every resize. The 64 x 12 values are
-    // placeholders; the layout override uses scaleFactor.
-    s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 12);
-}
-
-// Attaches a knob to a parameter and enables double-click return
-// to the parameter's default value (spec 6; SD-EQ pattern). The
-// component ID carries the parameter ID so tests can map knobs
-// back to parameters. Value text formatting comes from the
-// parameter itself (SliderAttachment uses the parameter's
-// getText), so no text suffix is set here.
-std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
-attachKnob (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId,
-            juce::Slider& knob)
-{
-    knob.setComponentID (paramId);
-    auto attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-        apvts, paramId, knob);
-    if (auto* param = apvts.getParameter (paramId))
-        knob.setDoubleClickReturnValue (
-            true, param->convertFrom0to1 (param->getDefaultValue()));
-    return attachment;
-}
-
-// Font size with the SD-series lower guard: no text renders
-// below 10.5 px at any editor scale (UI review fix; extremely
-// small fonts were raised across the series).
-float guardedFontSize (float basePx, float sc) noexcept
-{
-    return std::max (10.5f, basePx * sc);
-}
-
-void drawSectionHeader (juce::Graphics& g, juce::Rectangle<float> bounds,
-                        const juce::String& text, const juce::Font& font,
-                        float sc, bool dimmed = false)
-{
-    const auto& p = sd::ui::kPalette;
-    g.setColour (dimmed ? p.textDisabled : p.headerBandBg);
-    g.fillRect (bounds);
-    g.setColour (p.textInverted);
-    g.setFont (font);
-    g.drawText (text, bounds.reduced (8.0f * sc, 0.0f),
-                juce::Justification::centredLeft, true);
-}
-
-// Section top positions (base 720x560 layout, scaled by sc).
-constexpr float kSectionY[6] = { 30.0f, 116.0f, 202.0f, 288.0f, 374.0f, 460.0f };
-
-// Leveler bipolar meter geometry (base layout, TONE & LEVEL):
-// a vertical bar at the right edge of the section, -6 dB at the
-// bottom, 0 in the middle, +6 dB at the top.
-constexpr float kLevMeterX = 508.0f;   // offset from mainX
-constexpr float kLevMeterW = 16.0f;
-} // namespace
-
-// Resonance Advanced overlay panel (review 2.7-(a)): an
-// in-editor modal panel (not a separate DialogWindow, to avoid
-// host window-management and lifetime issues in a plugin
-// editor) with 10 linear sliders (5 bands x centre shift +
-// threshold trim). The band labels carry the mapping, including
-// the bridge-band min() notes (review 2.7-(b)); this also
-// resolves 3.5-(5) (the centre frequencies are adjustable from
-// the editor). Base size 560 x 320; resized() scales the layout
-// from the panel's own size.
+// ---------------------------------------------------------------------------
+// ResonanceAdvancedPanel (modal overlay, double frame 2px #141414 + 2px #FF8C00)
+// All labels ASCII-only. All 10 sliders remain child components even when
+// hidden so Tests/ProcessorTest.cpp counts 32 sliders with default return.
+// ---------------------------------------------------------------------------
 class ResonanceAdvancedPanel : public juce::Component
 {
 public:
-    ResonanceAdvancedPanel (juce::AudioProcessorValueTreeState& apvts,
+    ResonanceAdvancedPanel (juce::AudioProcessorValueTreeState& apvtsRef,
+                            juce::LookAndFeel& knobLaf,
+                            juce::LookAndFeel& btnLaf,
                             std::function<void()> onClose)
-        : closeCallback (std::move (onClose))
+        : apvts (apvtsRef), closeCallback (std::move (onClose))
     {
         setVisible (false);
-        titleLabel.setText ("Resonance Advanced", juce::dontSendNotification);
-        titleLabel.setFont (juce::Font (juce::FontOptions (sharedDisplayTypeface()).withHeight (15.0f)));
-        titleLabel.setColour (juce::Label::textColourId, sd::ui::kPalette.textMain);
-        addAndMakeVisible (titleLabel);
-        noteLabel.setText ("Centre shift +/-12 st and threshold trim +/-12 dB per band.\n"
-                           "Bands 2 and 4 are bridge bands: their caps use min() of the adjacent amounts.",
-                           juce::dontSendNotification);
-        noteLabel.setFont (juce::Font (juce::FontOptions (sharedMonoTypeface()).withHeight (10.5f)));
-        noteLabel.setColour (juce::Label::textColourId, sd::ui::kPalette.textMain);
-        addAndMakeVisible (noteLabel);
 
-        static const char* kBandNames[5] = {
-            "Band 1 · 350 Hz", "Band 2 · 800 Hz (bridge)", "Band 3 · 1.8 kHz",
-            "Band 4 · 4 kHz (bridge)", "Band 5 · 11 kHz"
-        };
         const juce::String freqIds[5] = {
             SDVoiceAudioProcessor::paramResBand1FreqSemitones,
             SDVoiceAudioProcessor::paramResBand2FreqSemitones,
@@ -345,127 +499,262 @@ public:
             SDVoiceAudioProcessor::paramResBand4ThresholdTrim,
             SDVoiceAudioProcessor::paramResBand5ThresholdTrim
         };
+        static const char* kGroupNotes[5] = {
+            "LOW", "BRIDGE min(L,M)", "MID", "BRIDGE min(M,H)", "HIGH"
+        };
+        static constexpr float kBaseCenters[5] = { 350.0f, 800.0f, 1800.0f, 4000.0f, 11000.0f };
+
         for (int b = 0; b < 5; ++b)
         {
             auto& row = rows[static_cast<size_t> (b)];
-            row.bandLabel.setText (kBandNames[b], juce::dontSendNotification);
-            row.bandLabel.setFont (juce::Font (juce::FontOptions (sharedMonoTypeface()).withHeight (11.0f)));
-            row.bandLabel.setColour (juce::Label::textColourId, sd::ui::kPalette.textMain);
-            addAndMakeVisible (row.bandLabel);
-            row.shiftCaption.setText ("Shift", juce::dontSendNotification);
-            row.shiftCaption.setFont (juce::Font (juce::FontOptions (sharedMonoTypeface()).withHeight (10.5f)));
-            row.shiftCaption.setColour (juce::Label::textColourId, sd::ui::kPalette.textMain);
-            addAndMakeVisible (row.shiftCaption);
-            row.trimCaption.setText ("Trim", juce::dontSendNotification);
-            row.trimCaption.setFont (juce::Font (juce::FontOptions (sharedMonoTypeface()).withHeight (10.5f)));
-            row.trimCaption.setColour (juce::Label::textColourId, sd::ui::kPalette.textMain);
-            addAndMakeVisible (row.trimCaption);
-            for (auto* s : { &row.freqSlider, &row.trimSlider })
-            {
-                s->setSliderStyle (juce::Slider::LinearHorizontal);
-                s->setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 16);
-                addAndMakeVisible (s);
-            }
-            // Sliders carry their parameter ID as component ID
-            // (spec 6, like the main knobs); the editor test
-            // checks double-click return against the parameter
-            // default for every slider.
-            row.freqSlider.setComponentID (freqIds[static_cast<size_t> (b)]);
-            row.trimSlider.setComponentID (trimIds[static_cast<size_t> (b)]);
-            row.freqSlider.setTooltip ("Centre-frequency shift for this band, -12..+12 semitones (0 = the default centre).");
-            row.trimSlider.setTooltip ("Threshold trim for this band, -12..+12 dB (0 = the shared Resonance Threshold).");
-            row.freqAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-                apvts, freqIds[b], row.freqSlider);
-            row.trimAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-                apvts, trimIds[b], row.trimSlider);
+            row.baseFreqHz = kBaseCenters[b];
+            row.bandTitle = "BAND " + juce::String (b + 1) + " (" + juce::String (static_cast<int> (kBaseCenters[b])) + " Hz)";
+            row.groupNote = kGroupNotes[b];
+
+            row.freqSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+            row.freqSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            row.freqSlider.setComponentID (freqIds[b]);
+            row.freqSlider.setLookAndFeel (&knobLaf);
+            row.freqSlider.setTooltip ("Centre-frequency shift for this band (-12.0..+12.0 st).");
+            row.freqSlider.onValueChange = [this] { repaint(); };
+            addAndMakeVisible (row.freqSlider);
+
+            row.trimSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+            row.trimSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            row.trimSlider.setComponentID (trimIds[b]);
+            row.trimSlider.setLookAndFeel (&knobLaf);
+            row.trimSlider.setTooltip ("Threshold trim for this band (-12.0..+12.0 dB).");
+            row.trimSlider.onValueChange = [this] { repaint(); };
+            addAndMakeVisible (row.trimSlider);
+
+            row.freqAttach = attachKnob (apvts, freqIds[b], row.freqSlider, false);
+            row.trimAttach = attachKnob (apvts, trimIds[b], row.trimSlider, false);
         }
 
-        closeButton.setButtonText ("Close");
+        resetButton.setButtonText ("RESET ALL");
+        resetButton.setLookAndFeel (&btnLaf);
+        setupFlatButton (resetButton);
+        resetButton.onClick = [this]
+        {
+            for (int b = 0; b < 5; ++b)
+            {
+                auto& row = rows[static_cast<size_t> (b)];
+                if (auto* pf = apvts.getParameter (row.freqSlider.getComponentID()))
+                {
+                    pf->beginChangeGesture();
+                    pf->setValueNotifyingHost (pf->getDefaultValue());
+                    pf->endChangeGesture();
+                }
+                if (auto* pt = apvts.getParameter (row.trimSlider.getComponentID()))
+                {
+                    pt->beginChangeGesture();
+                    pt->setValueNotifyingHost (pt->getDefaultValue());
+                    pt->endChangeGesture();
+                }
+            }
+            repaint();
+        };
+        addAndMakeVisible (resetButton);
+
+        closeButton.setButtonText ("CLOSE");
+        closeButton.getProperties().set ("activeOn", true);
+        closeButton.setLookAndFeel (&btnLaf);
+        setupFlatButton (closeButton);
         closeButton.onClick = [this] { if (closeCallback) closeCallback(); };
         addAndMakeVisible (closeButton);
     }
 
+    ~ResonanceAdvancedPanel() override
+    {
+        for (auto& row : rows)
+        {
+            row.freqSlider.setLookAndFeel (nullptr);
+            row.trimSlider.setLookAndFeel (nullptr);
+        }
+        resetButton.setLookAndFeel (nullptr);
+        closeButton.setLookAndFeel (nullptr);
+    }
+
     void paint (juce::Graphics& g) override
     {
-        const auto& p = sd::ui::kPalette;
-        g.fillAll (p.baseBg);
-        g.setColour (p.mainAccent);
-        g.drawRect (getLocalBounds(), 2);
+        const auto& p = sd::bga::kPalette;
+        const float w = static_cast<float> (getWidth());
+        const float h = static_cast<float> (getHeight());
+        const float sc = std::min (w / 744.0f, h / 446.0f);
+
+        // White background + outer 2px #141414 + inner 2px #FF8C00
+        g.fillAll (p.bgBase);
+        g.setColour (p.inkBlack);
+        g.drawRect (0.0f, 0.0f, w, h, std::max (1.5f, 2.0f * sc));
+        const float inset = 4.0f * sc;
+        g.setColour (p.accent);
+        g.drawRect (inset, inset, w - inset * 2.0f, h - inset * 2.0f, std::max (1.5f, 2.0f * sc));
+
+        // Header strip
+        const float hdrX = 18.0f * sc;
+        const float hdrY = 16.0f * sc;
+        const float hdrW = w - hdrX * 2.0f;
+        const float hdrH = 28.0f * sc;
+        g.setColour (p.inkBlack);
+        g.fillRect (hdrX, hdrY, hdrW, hdrH);
+        g.setColour (p.bgBase);
+        g.setFont (makeMonoBold (sd::bga::fontPx (10.2f, sc)));
+        g.drawText ("RESONANCE ADVANCED // 5-BAND FREQ SHIFT & THRESHOLD TRIM (10 PARAMS)",
+                    juce::Rectangle<float> (hdrX + 10.0f * sc, hdrY, hdrW - 180.0f * sc, hdrH),
+                    juce::Justification::centredLeft, true);
+
+        // 5 band rows
+        const float rowsTop = 56.0f * sc;
+        const float rowsBot = h - 38.0f * sc;
+        const float rowH = (rowsBot - rowsTop) / 5.0f;
+
+        const auto dispF = juce::Font (juce::FontOptions (sharedDisplayTypeface()).withHeight (sd::bga::fontPx (11.5f, sc)));
+        const auto monoF = makeMonoBold (sd::bga::fontPx (9.8f, sc));
+        const auto microF = makeUiBold (sd::bga::fontPx (9.2f, sc));
+
+        for (int b = 0; b < 5; ++b)
+        {
+            const auto& row = rows[static_cast<size_t> (b)];
+            const float ry = rowsTop + static_cast<float> (b) * rowH;
+
+            if (b < 4)
+            {
+                g.setColour (p.lineMuted);
+                g.fillRect (hdrX, ry + rowH - 1.0f, hdrW, 1.0f);
+            }
+
+            // Left info column
+            g.setColour (p.inkBlack);
+            g.setFont (dispF);
+            g.drawText (row.bandTitle, juce::Rectangle<float> (hdrX + 4.0f * sc, ry + 8.0f * sc, 184.0f * sc, 16.0f * sc),
+                        juce::Justification::centredLeft, false);
+
+            const float shiftSt = static_cast<float> (row.freqSlider.getValue());
+            const float effHz = juce::jlimit (20.0f, 22000.0f, row.baseFreqHz * std::pow (2.0f, shiftSt / 12.0f));
+            const juce::String effText = juce::String (static_cast<int> (row.baseFreqHz))
+                + " -> " + juce::String (static_cast<int> (std::round (effHz))) + " Hz";
+            g.setColour (p.accent);
+            g.setFont (monoF);
+            g.drawText (effText, juce::Rectangle<float> (hdrX + 4.0f * sc, ry + 26.0f * sc, 184.0f * sc, 14.0f * sc),
+                        juce::Justification::centredLeft, false);
+
+            g.setColour (p.textMuted);
+            g.setFont (microF);
+            g.drawText (row.groupNote, juce::Rectangle<float> (hdrX + 4.0f * sc, ry + 42.0f * sc, 184.0f * sc, 14.0f * sc),
+                        juce::Justification::centredLeft, false);
+
+            // Slider headers & formatted readouts
+            const float sCol1X = hdrX + 206.0f * sc;
+            const float sCol2X = hdrX + 462.0f * sc;
+            const float sColW = 240.0f * sc;
+            const float capY = ry + 12.0f * sc;
+            const float trimDb = static_cast<float> (row.trimSlider.getValue());
+
+            g.setColour (p.inkBlack);
+            g.setFont (monoF);
+            g.drawText ("Freq Shift (st)", juce::Rectangle<float> (sCol1X, capY, sColW * 0.65f, 16.0f * sc),
+                        juce::Justification::centredLeft, false);
+            g.drawText (sd::bga::formatCompactValue (shiftSt, sd::bga::ValueFormat::SemitonesSigned),
+                        juce::Rectangle<float> (sCol1X, capY, sColW, 16.0f * sc),
+                        juce::Justification::centredRight, false);
+
+            g.drawText ("Threshold Trim (dB)", juce::Rectangle<float> (sCol2X, capY, sColW * 0.68f, 16.0f * sc),
+                        juce::Justification::centredLeft, false);
+            g.drawText (sd::bga::formatCompactValue (trimDb, sd::bga::ValueFormat::Db1Signed),
+                        juce::Rectangle<float> (sCol2X, capY, sColW, 16.0f * sc),
+                        juce::Justification::centredRight, false);
+        }
+
+        // Footer
+        g.setColour (p.lineMuted);
+        g.fillRect (hdrX, h - 32.0f * sc, hdrW, 1.0f);
+        g.setColour (p.textMuted);
+        g.setFont (microF);
+        g.drawText ("BASE CENTERS: 350 / 800 / 1800 / 4000 / 11000 Hz (800 = min(Low,Mid), 4k = min(Mid,High))",
+                    juce::Rectangle<float> (hdrX, h - 28.0f * sc, hdrW * 0.65f, 18.0f * sc),
+                    juce::Justification::centredLeft, true);
+        g.drawText ("SHIFT: -12.0..+12.0 st (0.5) / TRIM: -12.0..+12.0 dB (0.1)",
+                    juce::Rectangle<float> (hdrX, h - 28.0f * sc, hdrW, 18.0f * sc),
+                    juce::Justification::centredRight, true);
     }
 
     void resized() override
     {
-        const float sc = std::min (static_cast<float> (getWidth()) / 560.0f,
-                                   static_cast<float> (getHeight()) / 320.0f);
-        const float pad = 12.0f * sc;
-        titleLabel.setBounds (static_cast<int> (pad), static_cast<int> (8.0f * sc),
-                              static_cast<int> (300.0f * sc), static_cast<int> (22.0f * sc));
-        noteLabel.setBounds (static_cast<int> (pad), static_cast<int> (32.0f * sc),
-                             static_cast<int> (536.0f * sc), static_cast<int> (28.0f * sc));
-        const float rowH = 40.0f * sc;
-        const float rowGap = 6.0f * sc;
-        float y = 68.0f * sc;
+        const float w = static_cast<float> (getWidth());
+        const float h = static_cast<float> (getHeight());
+        const float sc = std::min (w / 744.0f, h / 446.0f);
+        const float hdrX = 18.0f * sc;
+        const float hdrY = 16.0f * sc;
+        const float hdrW = w - hdrX * 2.0f;
+
+        resetButton.setBounds (static_cast<int> (hdrX + hdrW - 144.0f * sc),
+                               static_cast<int> (hdrY + 3.0f * sc),
+                               static_cast<int> (74.0f * sc),
+                               static_cast<int> (22.0f * sc));
+        closeButton.setBounds (static_cast<int> (hdrX + hdrW - 64.0f * sc),
+                               static_cast<int> (hdrY + 3.0f * sc),
+                               static_cast<int> (56.0f * sc),
+                               static_cast<int> (22.0f * sc));
+
+        const float rowsTop = 56.0f * sc;
+        const float rowsBot = h - 38.0f * sc;
+        const float rowH = (rowsBot - rowsTop) / 5.0f;
+        const float sCol1X = hdrX + 206.0f * sc;
+        const float sCol2X = hdrX + 462.0f * sc;
+        const float sColW = 240.0f * sc;
+
         for (int b = 0; b < 5; ++b)
         {
             auto& row = rows[static_cast<size_t> (b)];
-            const int yi = static_cast<int> (y);
-            const int hi = static_cast<int> (rowH);
-            row.bandLabel.setBounds (static_cast<int> (pad), yi,
-                                     static_cast<int> (150.0f * sc), hi);
-            row.shiftCaption.setBounds (static_cast<int> (170.0f * sc), yi,
-                                        static_cast<int> (36.0f * sc), hi);
-            row.freqSlider.setBounds (static_cast<int> (206.0f * sc), yi,
-                                      static_cast<int> (150.0f * sc), hi);
-            row.trimCaption.setBounds (static_cast<int> (366.0f * sc), yi,
-                                       static_cast<int> (36.0f * sc), hi);
-            row.trimSlider.setBounds (static_cast<int> (402.0f * sc), yi,
-                                      static_cast<int> (150.0f * sc), hi);
-            y += rowH + rowGap;
+            const float ry = rowsTop + static_cast<float> (b) * rowH;
+            row.freqSlider.setBounds (static_cast<int> (sCol1X),
+                                      static_cast<int> (ry + 30.0f * sc),
+                                      static_cast<int> (sColW),
+                                      static_cast<int> (22.0f * sc));
+            row.trimSlider.setBounds (static_cast<int> (sCol2X),
+                                      static_cast<int> (ry + 30.0f * sc),
+                                      static_cast<int> (sColW),
+                                      static_cast<int> (22.0f * sc));
         }
-        closeButton.setBounds (static_cast<int> (static_cast<float> (getWidth()) - pad - 80.0f * sc),
-                               static_cast<int> (static_cast<float> (getHeight()) - 34.0f * sc),
-                               static_cast<int> (80.0f * sc), static_cast<int> (24.0f * sc));
     }
 
 private:
     struct BandRow
     {
-        juce::Label bandLabel;
-        juce::Label shiftCaption;
+        float baseFreqHz = 1000.0f;
+        juce::String bandTitle;
+        juce::String groupNote;
         juce::Slider freqSlider;
-        juce::Label trimCaption;
         juce::Slider trimSlider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> freqAttach;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> trimAttach;
     };
+
+    juce::AudioProcessorValueTreeState& apvts;
     std::array<BandRow, 5> rows;
-    juce::Label titleLabel;
-    juce::Label noteLabel;
+    juce::TextButton resetButton;
     juce::TextButton closeButton;
     std::function<void()> closeCallback;
 };
 
+// ---------------------------------------------------------------------------
+// SDVoiceAudioProcessorEditor
+// ---------------------------------------------------------------------------
 SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor& p)
     : AudioProcessorEditor (&p), audioProcessor (p), tooltipWindow (this)
 {
-    // Y2K faces (SD-EQ pattern): Audiowide for display text,
-    // ShareTechMono for values and labels. The ButtonLookAndFeel
-    // is also the editor's LookAndFeel so combo boxes and popup
-    // menus inherit the mono face. The typefaces themselves are
-    // shared single instances (review 2.8-(b)).
     setLookAndFeel (&buttonLookAndFeel);
 
-    setSize (720, 560);
+    setSize (800, 520);
     setResizable (true, true);
-    setResizeLimits (540, 420, 1440, 1120);
-    getConstrainer()->setFixedAspectRatio (720.0 / 560.0);
+    setResizeLimits (720, 468, 1600, 1040);
+    getConstrainer()->setFixedAspectRatio (800.0 / 520.0);
 
     auto& apvts = audioProcessor.getAPVTS();
 
+    // Presets (Custom ID = getNumPresets() + 1)
     for (int i = 0; i < SDVoiceAudioProcessor::getNumPresets(); ++i)
         presetBox.addItem (SDVoiceAudioProcessor::getPresetName (i), i + 1);
-    // Custom is one past the last preset (review 2.7-(f)):
-    // getNumPresets() + 1, not a hardcoded id.
     presetBox.addItem ("Custom", SDVoiceAudioProcessor::getNumPresets() + 1);
     presetBox.setItemEnabled (SDVoiceAudioProcessor::getNumPresets() + 1, false);
     const int initialPreset = audioProcessor.getSavedPresetIndex();
@@ -480,15 +769,13 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     };
     addAndMakeVisible (presetBox);
 
-    // A/B comparison at the top (SD-Blast placement). The slots
-    // live in the processor; clickingTogglesState is false so
-    // re-clicking the active slot does not flicker Off before
-    // the next timer tick.
+    // A/B ToggleButtons + Copy A>B / B>A
     for (auto* b : { &abAButton, &abBButton })
     {
         b->setClickingTogglesState (false);
         b->getProperties().set ("abSlot", true);
         b->setLookAndFeel (&buttonLookAndFeel);
+        setupFlatButton (*b, true);
         addAndMakeVisible (b);
     }
     abAButton.onClick = [this]
@@ -496,9 +783,8 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
         audioProcessor.selectABSlot (0);
         abAButton.setToggleState (true, juce::dontSendNotification);
         abBButton.setToggleState (false, juce::dontSendNotification);
-        abCopyButton.setButtonText ("Copy A>B");
-        // Apply the slot state to the dimming immediately instead
-        // of waiting for the next timer tick (review 2.7-(g)).
+        if (copyFeedbackRemainingMs <= 0.0)
+            abCopyButton.setButtonText ("Copy A>B");
         updateModuleStates();
         repaint();
     };
@@ -507,73 +793,92 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
         audioProcessor.selectABSlot (1);
         abAButton.setToggleState (false, juce::dontSendNotification);
         abBButton.setToggleState (true, juce::dontSendNotification);
-        abCopyButton.setButtonText ("Copy B>A");
+        if (copyFeedbackRemainingMs <= 0.0)
+            abCopyButton.setButtonText ("Copy B>A");
         updateModuleStates();
         repaint();
     };
-    abCopyButton.getProperties().set ("singleAction", true);
     abCopyButton.setLookAndFeel (&buttonLookAndFeel);
+    setupFlatButton (abCopyButton);
     abCopyButton.onClick = [this]
     {
         audioProcessor.copyCurrentToOtherAB();
-        // "Copied!" feedback for ~700 ms (review 2.7-(g)); the
-        // timer counts it down and restores the Copy text.
-        abCopyButton.setButtonText ("Copied!");
-        copyFeedbackTicks = 21;
+        abCopyButton.setButtonText ("COPIED");
+        copyFeedbackRemainingMs = 600.0;
     };
     addAndMakeVisible (abCopyButton);
 
-    // Resonance Advanced panel (review 2.7-(a)): opened from
-    // the OUTPUT section button below; hidden until then.
-    resAdvButton.setLookAndFeel (&buttonLookAndFeel);
-    resAdvButton.onClick = [this]
-    {
-        resAdvPanel->setVisible (true);
-        resAdvPanel->toFront (true);
-    };
-    addAndMakeVisible (resAdvButton);
-    resAdvPanel = std::make_unique<ResonanceAdvancedPanel> (apvts, [this]
-    {
-        resAdvPanel->setVisible (false);
-    });
-    addChildComponent (resAdvPanel.get());
-
-    // Sync A/B button appearance immediately so opening the editor
-    // never flashes both slots unselected for the first timer tick.
     const int initActive = audioProcessor.getAbActiveSlot();
     abAButton.setToggleState (initActive == 0, juce::dontSendNotification);
     abBButton.setToggleState (initActive == 1, juce::dontSendNotification);
     abCopyButton.setButtonText (initActive == 0 ? "Copy A>B" : "Copy B>A");
 
-    // PDC badge (review 2.2): hidden until a lookahead latency
-    // is active; the timer sets the "PDC 3ms" / "PDC 5ms" text.
-    // The mono Y2K font is set in layoutControls (it scales).
+    // PDC Badge (always visible!)
     pdcBadge.setJustificationType (juce::Justification::centred);
-    pdcBadge.setColour (juce::Label::backgroundColourId, sd::ui::kPalette.subDecor);
-    pdcBadge.setColour (juce::Label::outlineColourId, sd::ui::kPalette.mainAccent);
-    pdcBadge.setColour (juce::Label::textColourId, sd::ui::kPalette.textMain);
-    pdcBadge.setTooltip ("Plugin Delay Compensation: the lookahead latency reported to the host.");
-    pdcBadge.setVisible (false);
+    pdcBadge.setTooltip ("Plugin Delay Compensation: lookahead latency reported to the host.");
+    pdcBadge.setVisible (true);
     addAndMakeVisible (pdcBadge);
+    updatePdcBadge();
 
-    for (auto* k : { &inputGainKnob, &monoLowFreqKnob,
-                     &plosiveAmountKnob, &breathAmountKnob,
-                     &deesserFreqKnob, &deesserSensitivityKnob,
-                     &deesserMaxReductionKnob, &deesserReleaseKnob,
-                     &resLowKnob, &resMidKnob, &resHighKnob, &resSharpnessKnob,
-                     &resThresholdKnob, &resMaxReductionKnob, &resReleaseKnob,
-                     &presenceFreqKnob, &presenceGainKnob,
-                     &levelerStrengthKnob, &levelerMaxCorrectionKnob, &levelerSpillKnob,
-                     &mixKnob, &outputGainKnob })
+    // RES ADV. button + inline ADV. (10) button + modal panel
+    resAdvButton.setLookAndFeel (&buttonLookAndFeel);
+    setupFlatButton (resAdvButton);
+    resAdvButton.onClick = [this]
     {
-        setupKnob (*k);
-        k->setLookAndFeel (&knobLookAndFeel);
-        addAndMakeVisible (k);
+        setAdvModalOpen (! resAdvPanel->isVisible());
+    };
+    addAndMakeVisible (resAdvButton);
+
+    advInlineButton.setLookAndFeel (&buttonLookAndFeel);
+    setupFlatButton (advInlineButton);
+    advInlineButton.onClick = [this]
+    {
+        setAdvModalOpen (! resAdvPanel->isVisible());
+    };
+    addAndMakeVisible (advInlineButton);
+
+    resAdvPanel = std::make_unique<ResonanceAdvancedPanel> (
+        apvts, knobLookAndFeel, buttonLookAndFeel,
+        [this] { setAdvModalOpen (false); });
+    addChildComponent (resAdvPanel.get());
+
+    // Setup all 22 rotary knobs
+    struct KnobPair { juce::Slider* s; const juce::String* id; };
+    const KnobPair knobPairs[22] = {
+        { &inputGainKnob,             &SDVoiceAudioProcessor::paramInputGain },
+        { &monoLowFreqKnob,           &SDVoiceAudioProcessor::paramMonoLowFreq },
+        { &plosiveAmountKnob,         &SDVoiceAudioProcessor::paramPlosiveAmount },
+        { &breathAmountKnob,          &SDVoiceAudioProcessor::paramBreathAmount },
+        { &deesserFreqKnob,           &SDVoiceAudioProcessor::paramDeesserFreq },
+        { &deesserSensitivityKnob,    &SDVoiceAudioProcessor::paramDeesserSensitivity },
+        { &deesserMaxReductionKnob,   &SDVoiceAudioProcessor::paramDeesserMaxReduction },
+        { &deesserReleaseKnob,        &SDVoiceAudioProcessor::paramDeesserRelease },
+        { &resLowKnob,                &SDVoiceAudioProcessor::paramResonanceLowAmount },
+        { &resMidKnob,                &SDVoiceAudioProcessor::paramResonanceMidAmount },
+        { &resHighKnob,               &SDVoiceAudioProcessor::paramResonanceHighAmount },
+        { &resSharpnessKnob,          &SDVoiceAudioProcessor::paramResonanceSharpness },
+        { &resThresholdKnob,          &SDVoiceAudioProcessor::paramResonanceThreshold },
+        { &resMaxReductionKnob,       &SDVoiceAudioProcessor::paramResonanceMaxReduction },
+        { &resReleaseKnob,            &SDVoiceAudioProcessor::paramResonanceRelease },
+        { &presenceFreqKnob,          &SDVoiceAudioProcessor::paramPresenceFreq },
+        { &presenceGainKnob,          &SDVoiceAudioProcessor::paramPresenceGain },
+        { &levelerStrengthKnob,       &SDVoiceAudioProcessor::paramLevelerStrength },
+        { &levelerMaxCorrectionKnob,  &SDVoiceAudioProcessor::paramLevelerMaxCorrection },
+        { &levelerSpillKnob,          &SDVoiceAudioProcessor::paramLevelerSpill },
+        { &mixKnob,                   &SDVoiceAudioProcessor::paramMix },
+        { &outputGainKnob,            &SDVoiceAudioProcessor::paramOutputGain }
+    };
+    for (const auto& kp : knobPairs)
+    {
+        setupKnob (*kp.s, *kp.id);
+        kp.s->setLookAndFeel (&knobLookAndFeel);
+        addAndMakeVisible (kp.s);
     }
 
-    lookaheadBox.addItem ("Off", 1);
-    lookaheadBox.addItem ("3 ms", 2);
-    lookaheadBox.addItem ("5 ms", 3);
+    // ComboBoxes
+    lookaheadBox.addItem ("LA: Off", 1);
+    lookaheadBox.addItem ("LA: 3 ms", 2);
+    lookaheadBox.addItem ("LA: 5 ms", 3);
     addAndMakeVisible (lookaheadBox);
 
     deesserModeBox.addItem ("Peak", 1);
@@ -584,26 +889,32 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     levelerModeBox.addItem ("Fast", 2);
     addAndMakeVisible (levelerModeBox);
 
+    // Module & audition toggles
     monoLowButton.setButtonText ("Mono Low");
-    plosiveButton.setButtonText ("Plosive");
-    breathButton.setButtonText ("Breath");
-    // The two Delta buttons are renamed (review 2.7-(d)) so it is
-    // visible which module each belongs to.
+    plosiveButton.setButtonText ("Plos");
+    breathButton.setButtonText ("Brth");
+    deesserButton.setButtonText ("Deesser");
     deltaButton.setButtonText ("D-Delta");
     deesserListenButton.setButtonText ("SC Listen");
-    deesserButton.setButtonText ("Deesser");
     resonanceButton.setButtonText ("Resonance");
     resDeltaButton.setButtonText ("R-Delta");
     presenceButton.setButtonText ("Presence");
     levelerButton.setButtonText ("Leveler");
+
+    deltaButton.getProperties().set ("auditionBtn", true);
+    deesserListenButton.getProperties().set ("auditionBtn", true);
+    resDeltaButton.getProperties().set ("auditionBtn", true);
+
     for (auto* b : { &monoLowButton, &plosiveButton, &breathButton, &deltaButton,
                      &deesserListenButton, &deesserButton, &resonanceButton,
                      &resDeltaButton, &presenceButton, &levelerButton })
     {
         b->setLookAndFeel (&buttonLookAndFeel);
+        setupFlatButton (*b, true);
         addAndMakeVisible (b);
     }
 
+    // APVTS attachments
     inputGainAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramInputGain, inputGainKnob);
     monoLowAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         apvts, SDVoiceAudioProcessor::paramMonoLow, monoLowButton);
@@ -653,32 +964,26 @@ SDVoiceAudioProcessorEditor::SDVoiceAudioProcessorEditor (SDVoiceAudioProcessor&
     mixAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramMix, mixKnob);
     outputGainAttach = attachKnob (apvts, SDVoiceAudioProcessor::paramOutputGain, outputGainKnob);
 
-    // Tooltips (review 2.7-(e)): shown by the TooltipWindow
-    // member. The resonance knobs carry the band mapping; the
-    // bridge bands use min() of the adjacent amounts.
+    // Tooltips
     deesserSensitivityKnob.setTooltip ("Deesser Sensitivity: sibilance HF/broadband ratio threshold, 0-100% (default 40%).");
     deesserMaxReductionKnob.setTooltip ("Deesser Max Reduction: deepest de-esser cut, 0-12 dB.");
-    deesserListenButton.setTooltip ("SC Listen: monitor the de-esser HPF output (delay-aligned with the processed output) to dial in Deesser Freq.");
-    deltaButton.setTooltip ("D-Delta: listen to the de-esser stage-internal removed component only (filter input - output).");
-    resDeltaButton.setTooltip ("R-Delta: listen to the removed resonances only (de-esser output - resonance output).");
+    deesserListenButton.setTooltip ("SC Listen: monitor the de-esser HPF output (delay-aligned with the processed output).");
+    deltaButton.setTooltip ("D-Delta: listen to the de-esser stage-internal removed component only.");
+    resDeltaButton.setTooltip ("R-Delta: listen to the removed resonances only.");
     resLowKnob.setTooltip ("Resonance Low Amount: bands 1 (350 Hz) and 2 (800 Hz bridge, min of Low/Mid).");
-    resMidKnob.setTooltip ("Resonance Mid Amount: bands 2 (800 Hz bridge, min of Low/Mid), 3 (1.8 kHz) and 4 (4 kHz bridge, min of Mid/High).");
-    resHighKnob.setTooltip ("Resonance High Amount: bands 4 (4 kHz bridge, min of Mid/High) and 5 (11 kHz).");
-    resSharpnessKnob.setTooltip ("Resonance Sharpness (Q): detector and EQ bandwidth, 1.0-4.0. Higher Q narrows the bands.");
+    resMidKnob.setTooltip ("Resonance Mid Amount: bands 2 (800 Hz bridge), 3 (1.8 kHz) and 4 (4 kHz bridge).");
+    resHighKnob.setTooltip ("Resonance High Amount: bands 4 (4 kHz bridge) and 5 (11 kHz).");
+    resSharpnessKnob.setTooltip ("Resonance Sharpness (Q): detector and EQ bandwidth, 1.0-4.0.");
     resThresholdKnob.setTooltip ("Resonance Threshold: band/broadband ratio that starts reduction, -30-0 dB.");
-    resMaxReductionKnob.setTooltip ("Resonance Max Reduction: deepest per-band cut, 0-12 dB. The serial sum is capped at this value (no centre exceeds it).");
+    resMaxReductionKnob.setTooltip ("Resonance Max Reduction: deepest per-band cut, 0-12 dB (sum-capped).");
     resReleaseKnob.setTooltip ("Resonance Release: GR fall time, 30-400 ms.");
     levelerMaxCorrectionKnob.setTooltip ("Leveler Max Correction: leveler gain range, 0-6 dB.");
-    levelerSpillKnob.setTooltip ("Leveler Spill: below this level the leveler holds its gain instead of tracking.");
-    lookaheadBox.setTooltip ("Deesser Lookahead: discrete Off / 3 ms / 5 ms delay shared by the de-esser and the breath gain. Shared with Breath: the box stays enabled while Breath is on.");
+    levelerSpillKnob.setTooltip ("Leveler Spill: below this level the leveler holds its gain.");
+    lookaheadBox.setTooltip ("Deesser Lookahead: discrete Off / 3 ms / 5 ms delay shared with Breath.");
 
-    // Audition exclusivity lives in the processor now (review
-    // 3.1): the editor no longer turns the other toggles off
-    // itself, so host automation and the generic editor get the
-    // same behaviour.
-
+    lastTimerMs = juce::Time::getMillisecondCounterHiRes();
     updateModuleStates();
-    startTimerHz (30);
+    startTimerHz (60);
 }
 
 SDVoiceAudioProcessorEditor::~SDVoiceAudioProcessorEditor()
@@ -703,6 +1008,7 @@ SDVoiceAudioProcessorEditor::~SDVoiceAudioProcessorEditor()
     abBButton.setLookAndFeel (nullptr);
     abCopyButton.setLookAndFeel (nullptr);
     resAdvButton.setLookAndFeel (nullptr);
+    advInlineButton.setLookAndFeel (nullptr);
 }
 
 juce::Font SDVoiceAudioProcessorEditor::displayFont (float height) const
@@ -712,37 +1018,123 @@ juce::Font SDVoiceAudioProcessorEditor::displayFont (float height) const
 
 juce::Font SDVoiceAudioProcessorEditor::monoFont (float height) const
 {
-    return juce::Font (juce::FontOptions (sharedMonoTypeface()).withHeight (height));
+    return makeMonoBold (height);
+}
+
+void SDVoiceAudioProcessorEditor::setAdvModalOpen (bool open)
+{
+    resAdvPanel->setVisible (open);
+    resAdvButton.getProperties().set ("activeOn", open);
+    advInlineButton.getProperties().set ("activeOn", open);
+    resAdvButton.repaint();
+    advInlineButton.repaint();
+    if (open)
+        resAdvPanel->toFront (true);
+}
+
+void SDVoiceAudioProcessorEditor::updatePdcBadge()
+{
+    const auto& p = sd::bga::kPalette;
+    const int latency = audioProcessor.getLatencySamples();
+    if (latency > 0)
+    {
+        const double sr = std::max (1.0, audioProcessor.getSampleRate());
+        const int ms = static_cast<int> (std::round (static_cast<double> (latency) / sr * 1000.0));
+        const juce::String text = juce::String (ms) + "ms/" + juce::String (latency);
+        if (pdcBadge.getText() != text)
+            pdcBadge.setText (text, juce::dontSendNotification);
+        pdcBadge.setColour (juce::Label::backgroundColourId, p.accent);
+        pdcBadge.setColour (juce::Label::textColourId, p.inkBlack);
+        pdcBadge.setColour (juce::Label::outlineColourId, p.inkBlack);
+    }
+    else
+    {
+        if (pdcBadge.getText() != "PDC 0")
+            pdcBadge.setText ("PDC 0", juce::dontSendNotification);
+        pdcBadge.setColour (juce::Label::backgroundColourId, p.dimBg);
+        pdcBadge.setColour (juce::Label::textColourId, p.textSub);
+        pdcBadge.setColour (juce::Label::outlineColourId, p.lineMuted);
+    }
+}
+
+void SDVoiceAudioProcessorEditor::drainWaveFifo()
+{
+    SDVoiceAudioProcessor::WaveFrame frames[64];
+    int n = 0;
+    while ((n = audioProcessor.popWaveFrames (frames, 64)) > 0)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            waveHistory[static_cast<size_t> (waveHead)] = frames[i];
+            waveHead = (waveHead + 1) % sd::bga::kWaveCols;
+        }
+    }
 }
 
 bool SDVoiceAudioProcessorEditor::updateModuleStates()
 {
-    // Off sections stay in fixed positions with dimmed
-    // (disabled) controls; see the class comment for the
-    // collapsed-form alternative left open by spec 10.
     auto& apvts = audioProcessor.getAPVTS();
-    auto isOn = [&apvts] (const juce::String& id) {
+    auto valOf = [&apvts] (const juce::String& id) -> float
+    {
         auto* p = apvts.getParameter (id);
-        return p != nullptr && p->convertFrom0to1 (p->getValue()) > 0.5f;
+        return p != nullptr ? p->convertFrom0to1 (p->getValue()) : 0.0f;
     };
-    const bool monoOn = isOn (SDVoiceAudioProcessor::paramMonoLow);
-    const bool plosiveOn = isOn (SDVoiceAudioProcessor::paramPlosive);
-    const bool breathOn = isOn (SDVoiceAudioProcessor::paramBreath);
-    const bool deesserOn = isOn (SDVoiceAudioProcessor::paramDeesser);
-    const bool resonanceOn = isOn (SDVoiceAudioProcessor::paramResonance);
-    const bool presenceOn = isOn (SDVoiceAudioProcessor::paramPresence);
-    const bool levelerOn = isOn (SDVoiceAudioProcessor::paramLeveler);
+    auto isOn = [&valOf] (const juce::String& id) { return valOf (id) > 0.5f; };
+
+    const bool monoOn      = isOn (SDVoiceAudioProcessor::paramMonoLow);
+    const bool plosiveOn   = isOn (SDVoiceAudioProcessor::paramPlosive);
+    const bool breathOn    = isOn (SDVoiceAudioProcessor::paramBreath);
+    const bool deesserOn   = isOn (SDVoiceAudioProcessor::paramDeesser);
+    const bool resOn       = isOn (SDVoiceAudioProcessor::paramResonance);
+    const bool presenceOn  = isOn (SDVoiceAudioProcessor::paramPresence);
+    const bool levelerOn   = isOn (SDVoiceAudioProcessor::paramLeveler);
+    const bool dDeltaOn    = deesserOn && isOn (SDVoiceAudioProcessor::paramDeesserDelta);
+    const bool scListenOn  = deesserOn && isOn (SDVoiceAudioProcessor::paramDeesserListen);
+    const bool rDeltaOn    = resOn && isOn (SDVoiceAudioProcessor::paramResonanceDelta);
+
+    const float deessSens  = valOf (SDVoiceAudioProcessor::paramDeesserSensitivity);
+    const int deessMode    = static_cast<int> (std::round (valOf (SDVoiceAudioProcessor::paramDeesserMode)));
+    const float monoFreq   = valOf (SDVoiceAudioProcessor::paramMonoLowFreq);
+    const float resSharp   = valOf (SDVoiceAudioProcessor::paramResonanceSharpness);
 
     const uint32_t mask = (monoOn ? 1u << 0 : 0u)
                         | (plosiveOn ? 1u << 1 : 0u)
                         | (breathOn ? 1u << 2 : 0u)
                         | (deesserOn ? 1u << 3 : 0u)
-                        | (resonanceOn ? 1u << 4 : 0u)
+                        | (resOn ? 1u << 4 : 0u)
                         | (presenceOn ? 1u << 5 : 0u)
-                        | (levelerOn ? 1u << 6 : 0u);
-    if (mask == lastModuleStateMask)
+                        | (levelerOn ? 1u << 6 : 0u)
+                        | (dDeltaOn ? 1u << 7 : 0u)
+                        | (scListenOn ? 1u << 8 : 0u)
+                        | (rDeltaOn ? 1u << 9 : 0u);
+
+    const bool readoutChanged = (std::abs (deessSens - lastDeessSens) > 0.05f)
+                             || (deessMode != lastDeessMode)
+                             || (std::abs (monoFreq - lastMonoFreq) > 0.4f)
+                             || (std::abs (resSharp - lastResSharp) > 0.05f);
+
+    if (mask == lastModuleStateMask && ! readoutChanged)
         return false;
+
     lastModuleStateMask = mask;
+    lastDeessSens = deessSens;
+    lastDeessMode = deessMode;
+    lastMonoFreq = monoFreq;
+    lastResSharp = resSharp;
+
+    monoOnState = monoOn;
+    plosiveOnState = plosiveOn;
+    breathOnState = breathOn;
+    deesserOnState = deesserOn;
+    resOnState = resOn;
+    presenceOnState = presenceOn;
+    levelerOnState = levelerOn;
+    dDeltaState = dDeltaOn;
+    scListenState = scListenOn;
+    rDeltaState = rDeltaOn;
+
+    // Priority order matches engine: SC Listen > D-Delta > R-Delta
+    auditionMode = scListenOn ? 1 : (dDeltaOn ? 2 : (rDeltaOn ? 3 : 0));
 
     monoLowFreqKnob.setEnabled (monoOn);
     plosiveAmountKnob.setEnabled (plosiveOn);
@@ -753,84 +1145,77 @@ bool SDVoiceAudioProcessorEditor::updateModuleStates()
     deesserModeBox.setEnabled (deesserOn);
     deltaButton.setEnabled (deesserOn);
     deesserListenButton.setEnabled (deesserOn);
-    // The lookahead delay line is shared by the de-esser and the
-    // breath gain (review 2.7-(c)): the box stays enabled while
-    // either module is on.
+    // Lookahead is shared by De-esser and Breath
     lookaheadBox.setEnabled (deesserOn || breathOn);
     for (auto* k : { &resLowKnob, &resMidKnob, &resHighKnob, &resSharpnessKnob,
                      &resThresholdKnob, &resMaxReductionKnob, &resReleaseKnob })
-        k->setEnabled (resonanceOn);
-    resDeltaButton.setEnabled (resonanceOn);
+        k->setEnabled (resOn);
+    resDeltaButton.setEnabled (resOn);
     presenceFreqKnob.setEnabled (presenceOn);
     presenceGainKnob.setEnabled (presenceOn);
     levelerModeBox.setEnabled (levelerOn);
     for (auto* k : { &levelerStrengthKnob, &levelerMaxCorrectionKnob, &levelerSpillKnob })
         k->setEnabled (levelerOn);
 
-    dimTransient = ! plosiveOn && ! breathOn;
-    dimDeesser = ! deesserOn;
-    dimResonance = ! resonanceOn;
-    dimToneLevel = ! presenceOn && ! levelerOn;
-    levelerOnState = levelerOn;
     return true;
 }
 
 void SDVoiceAudioProcessorEditor::timerCallback()
 {
-    // Meter values changed this tick (repaint the meter rects
-    // only, review 2.8-(a)); module state changes need a full
-    // repaint because the section headers and dimming change.
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    const float dt = static_cast<float> (juce::jlimit (0.004, 0.25, (nowMs - lastTimerMs) * 0.001));
+    lastTimerMs = nowMs;
+
+    const int beforeHead = waveHead;
+    drainWaveFifo();
+    bool waveChanged = (waveHead != beforeHead);
+
     bool metersChanged = false;
-    bool modulesChanged = false;
     auto updateVal = [&metersChanged] (float& dst, float src)
     {
-        if (std::abs (dst - src) > 1e-4f)
+        if (std::abs (dst - src) > 1e-3f)
         {
             dst = src;
             metersChanged = true;
         }
     };
-    // IN / OUT peak hold with decay (review 2.6): the held value
-    // follows the latest block peak upward immediately and decays
-    // at ~12 dB/s (0.4 dB per 30 Hz tick) otherwise, so short
-    // transients stay visible for more than one tick.
-    auto updatePeak = [&metersChanged] (float& dst, float src)
-    {
-        const float held = std::max (src, dst - 0.4f);
-        const float next = std::max (-100.0f, held);
-        if (std::abs (dst - next) > 1e-4f)
-        {
-            dst = next;
-            metersChanged = true;
-        }
-    };
 
-    const float rawOutPeak = audioProcessor.getOutPeakDb();
-    updatePeak (inLevelDb, audioProcessor.getInPeakDb());
-    updatePeak (outLevelDb, rawOutPeak);
-    // OUT clip latch (review 2.6): above 0 dBFS lights "CLIP"
-    // for ~1.5 s (45 ticks at 30 Hz).
-    if (rawOutPeak > 0.0f)
+    const float rawIn = std::max (audioProcessor.consumeInPeakDb(), audioProcessor.getInPeakDb());
+    const float rawOut = std::max (audioProcessor.consumeOutPeakDb(), audioProcessor.getOutPeakDb());
+    updateVal (inLevelDb, rawIn);
+    updateVal (outLevelDb, rawOut);
+
+    const float nextInPeak = std::max (-100.0f, std::max (rawIn, inPeakHold - dt * 10.0f));
+    const float nextOutPeak = std::max (-100.0f, std::max (rawOut, outPeakHold - dt * 10.0f));
+    updateVal (inPeakHold, nextInPeak);
+    updateVal (outPeakHold, nextOutPeak);
+
+    if (rawOut >= 0.0f && ! outClipped)
     {
-        if (outClipHoldTicks != 45)
-            metersChanged = true;
-        outClipHoldTicks = 45;
-    }
-    else if (outClipHoldTicks > 0)
-    {
-        --outClipHoldTicks;
+        outClipped = true;
         metersChanged = true;
     }
+
     updateVal (grDb, audioProcessor.getGainReductionDb());
     updateVal (plosiveGrDb, audioProcessor.getPlosiveGrDb());
     updateVal (breathGrDb, audioProcessor.getBreathGrDb());
+    float maxR = 0.0f;
     for (int b = 0; b < 5; ++b)
     {
-        updateVal (resBandGrDb[static_cast<size_t> (b)], audioProcessor.getResonanceBandGrDb (b));
-        updateVal (resBandLevelDb[static_cast<size_t> (b)], audioProcessor.getResonanceBandLevelDb (b));
+        const float rgr = audioProcessor.getResonanceBandGrDb (b);
+        updateVal (resBandGrDb[static_cast<size_t> (b)], rgr);
+        maxR = std::max (maxR, rgr);
     }
+    updateVal (maxResGrDb, maxR);
     updateVal (levelerGainDb, audioProcessor.getLevelerGainDb());
 
+    // Summary bar peak-hold decays
+    updateVal (pkDeessGr, std::max (grDb, std::max (0.0f, pkDeessGr - dt * 2.8f)));
+    updateVal (pkResGr, std::max (maxResGrDb, std::max (0.0f, pkResGr - dt * 2.4f)));
+    updateVal (pkPlosGr, std::max (plosiveGrDb, std::max (0.0f, pkPlosGr - dt * 2.8f)));
+    updateVal (pkBreathGr, std::max (breathGrDb, std::max (0.0f, pkBreathGr - dt * 2.4f)));
+
+    // Preset / A/B / Copy feedback sync
     const int saved = audioProcessor.getSavedPresetIndex();
     const int wantedId = saved >= 0 ? saved + 1 : SDVoiceAudioProcessor::getNumPresets() + 1;
     if (presetBox.getSelectedId() != wantedId)
@@ -841,12 +1226,15 @@ void SDVoiceAudioProcessorEditor::timerCallback()
         abAButton.setToggleState (active == 0, juce::dontSendNotification);
     if (abBButton.getToggleState() != (active == 1))
         abBButton.setToggleState (active == 1, juce::dontSendNotification);
-    // The normal Copy text sync is skipped while the "Copied!"
-    // feedback is showing (review 2.7-(g)).
-    if (copyFeedbackTicks > 0)
+
+    if (copyFeedbackRemainingMs > 0.0)
     {
-        if (--copyFeedbackTicks == 0)
+        copyFeedbackRemainingMs -= dt * 1000.0;
+        if (copyFeedbackRemainingMs <= 0.0)
+        {
+            copyFeedbackRemainingMs = 0.0;
             abCopyButton.setButtonText (active == 0 ? "Copy A>B" : "Copy B>A");
+        }
     }
     else
     {
@@ -855,475 +1243,829 @@ void SDVoiceAudioProcessorEditor::timerCallback()
             abCopyButton.setButtonText (wantedCopy);
     }
 
-    // PDC badge (review 2.2): visible only with a lookahead
-    // latency, showing the actual compensation in ms.
-    const int latency = audioProcessor.getLatencySamples();
-    const bool pdc = latency > 0;
-    if (pdcBadge.isVisible() != pdc)
-        pdcBadge.setVisible (pdc);
-    if (pdc)
-    {
-        const int ms = static_cast<int> (std::round (
-            static_cast<double> (latency) / audioProcessor.getSampleRate() * 1000.0));
-        const juce::String wantedText = "PDC " + juce::String (ms) + "ms";
-        if (pdcBadge.getText() != wantedText)
-            pdcBadge.setText (wantedText, juce::dontSendNotification);
-    }
+    updatePdcBadge();
+    const bool modulesChanged = updateModuleStates();
 
-    if (updateModuleStates())
-        modulesChanged = true;
+    // Adaptive timer rate: drop to 15 Hz after 1+ second of silence
+    const bool isActiveSignal = (rawIn > -70.0f || rawOut > -70.0f
+                                 || grDb > 0.05f || maxResGrDb > 0.05f
+                                 || plosiveGrDb > 0.05f || breathGrDb > 0.05f
+                                 || waveChanged || modulesChanged);
+    if (isActiveSignal)
+    {
+        silentDurationMs = 0.0;
+        if (currentTimerHz != 60)
+        {
+            currentTimerHz = 60;
+            startTimerHz (60);
+        }
+    }
+    else
+    {
+        silentDurationMs += dt * 1000.0;
+        if (silentDurationMs > 1000.0 && currentTimerHz != 15)
+        {
+            currentTimerHz = 15;
+            startTimerHz (15);
+        }
+    }
 
     if (modulesChanged)
     {
         repaint();
+        return;
     }
-    else if (metersChanged)
+
+    if (metersChanged || waveChanged)
     {
-        // Repaint the meter areas only: the sidebar meters and
-        // filter-bank strip, and the leveler meter in TONE &
-        // LEVEL. Everything else in paint() is static.
-        const float sc = std::min (static_cast<float> (getWidth()) / 720.0f,
-                                   static_cast<float> (getHeight()) / 560.0f);
-        const float sidebarW = sd::ui::kSidebarW * sc;
-        repaint (juce::Rectangle<int> (0, static_cast<int> (100.0f * sc),
-                                       static_cast<int> (sidebarW),
-                                       static_cast<int> (386.0f * sc)));
-        const float mainX = sidebarW + 8.0f * sc;
-        const float mx = mainX + kLevMeterX * sc;
-        const float my = (kSectionY[4] + 29.0f) * sc;
-        const float mw = kLevMeterW * sc;
-        const float mh = 32.0f * sc;
-        repaint (juce::Rectangle<int> (static_cast<int> (mx - 12.0f * sc),
-                                       static_cast<int> (my - 13.0f * sc),
-                                       static_cast<int> (mw + 24.0f * sc),
-                                       static_cast<int> (mh + 38.0f * sc)));
+        const float sc = static_cast<float> (getWidth()) / sd::bga::kBaseW;
+        // Partial repaints only:
+        // 1) Visualizer band (waveform + honeycomb + IN/OUT meters)
+        repaint (juce::Rectangle<float> (0.0f, 42.0f * sc,
+                                         sd::bga::kBaseW * sc, 180.0f * sc).getSmallestIntegerContainer());
+        // 2) [02] inline GR bars
+        repaint (juce::Rectangle<float> (sd::bga::kMod02X * sc, (sd::bga::kMod02Y + 22.0f) * sc,
+                                         sd::bga::kMod02W * sc, 26.0f * sc).getSmallestIntegerContainer());
+        // 4) [03] header GR bar
+        repaint (juce::Rectangle<float> ((sd::bga::kMod03X + 180.0f) * sc, sd::bga::kMod03Y * sc,
+                                         202.0f * sc, 22.0f * sc).getSmallestIntegerContainer());
+        // 5) [04] header max GR
+        repaint (juce::Rectangle<float> ((sd::bga::kMod04X + 260.0f) * sc, sd::bga::kMod04Y * sc,
+                                         118.0f * sc, 22.0f * sc).getSmallestIntegerContainer());
+        // 6) [05] header bipolar Leveler meter
+        repaint (juce::Rectangle<float> ((sd::bga::kMod05X + 145.0f) * sc, sd::bga::kMod05Y * sc,
+                                         112.0f * sc, 22.0f * sc).getSmallestIntegerContainer());
     }
+}
+
+void SDVoiceAudioProcessorEditor::mouseDown (const juce::MouseEvent& e)
+{
+    const auto pt = e.position;
+    // Clickable CLIP badge resets clip latch & held peaks
+    if (clipBadgeRect.contains (pt))
+    {
+        outClipped = false;
+        inPeakHold = -100.0f;
+        outPeakHold = -100.0f;
+        repaint (juce::Rectangle<float> (sd::bga::kRightVizX * (static_cast<float> (getWidth()) / sd::bga::kBaseW),
+                                         sd::bga::kIoBoxY * (static_cast<float> (getWidth()) / sd::bga::kBaseW),
+                                         sd::bga::kRightVizW * (static_cast<float> (getWidth()) / sd::bga::kBaseW),
+                                         sd::bga::kIoBoxH * (static_cast<float> (getWidth()) / sd::bga::kBaseW))
+                     .getSmallestIntegerContainer());
+        return;
+    }
+
+    // Honeycomb Q cell (index 6) opens Resonance Advanced modal
+    if (hexCells[6].poly.contains (pt))
+    {
+        setAdvModalOpen (! resAdvPanel->isVisible());
+        return;
+    }
+}
+
+void SDVoiceAudioProcessorEditor::mouseMove (const juce::MouseEvent& e)
+{
+    const auto pt = e.position;
+    if (clipBadgeRect.contains (pt) || hexCells[6].poly.contains (pt))
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    else
+        setMouseCursor (juce::MouseCursor::NormalCursor);
 }
 
 void SDVoiceAudioProcessorEditor::paint (juce::Graphics& g)
 {
-    const auto& p = sd::ui::kPalette;
+    const auto& p = sd::bga::kPalette;
     const float w = static_cast<float> (getWidth());
     const float h = static_cast<float> (getHeight());
-    const float sc = std::min (w / 720.0f, h / 560.0f);
-    const float sidebarW = sd::ui::kSidebarW * sc;
+    const float sc = w / sd::bga::kBaseW;
 
-    g.fillAll (p.baseBg);
+    g.fillAll (p.bgBase);
 
-    // Sidebar.
-    g.setColour (p.sidebarBg);
-    g.fillRect (0.0f, 0.0f, sidebarW, h);
-    // Sidebar text is dark brown on the orange sidebar (review
-    // 2.4, 6.08:1 by the WCAG relative-luminance formula); white
-    // on orange was ~2.2:1. Meter bar fills stay white on the
-    // dark bar background, and the rosette stays white.
-    g.setColour (p.textMain);
-    g.setFont (displayFont (guardedFontSize (26.0f, sc)));
-    g.drawText ("SD-Voice", 10.0f * sc, 10.0f * sc, sidebarW - 20.0f * sc, 34.0f * sc,
-                juce::Justification::centredLeft, true);
-    g.setFont (monoFont (guardedFontSize (12.0f, sc)));
-    g.drawText ("v0.2.1", 10.0f * sc, 44.0f * sc, sidebarW - 20.0f * sc, 18.0f * sc,
-                juce::Justification::centredLeft, true);
-    g.drawText ("SD-Audio", 10.0f * sc, 62.0f * sc, sidebarW - 20.0f * sc, 18.0f * sc,
-                juce::Justification::centredLeft, true);
+    // 45-degree double parallel circuit traces behind modules
+    sd::bga::drawCircuitTraces (g, sc,
+                                ! plosiveOnState && ! breathOnState,
+                                ! deesserOnState,
+                                ! resOnState,
+                                ! presenceOnState && ! levelerOnState,
+                                auditionMode);
 
-    // Sidebar meters: In / Out levels (-40..0 dBFS), then the GR
-    // meters on their dedicated 0..-12 dB scale (spec 6):
-    // de-esser, the five resonance bands, plosive and breath.
-    // Below them, the filter-bank level strip shows the per-band
-    // detector level (-60..0 dBFS) for the same 5 bands.
-    // IN / OUT use a peak hold with decay (see timerCallback);
-    // the label row carries the numeric dB readout, right
-    // aligned (review 2.6). GR meters fill in 3 zones: 0-4 dB
-    // white, 4-8 dB grMid, 8-12 dB grHigh.
-    auto meterBar = [&] (float y, const juce::String& label, float db, float minDb, float maxDb,
-                         bool grZones, bool showNumeric)
+    paintTopBar (g, sc);
+    paintWaveformMonitor (g, sc);
+    paintRightViz (g, sc);
+    paintModules (g, sc);
+    paintKnobLabels (g, sc);
+
+    // Outer 2px solid #141414 border
+    g.setColour (p.inkBlack);
+    g.drawRect (0.0f, 0.0f, w, h, std::max (1.5f, sd::bga::kBorderW * sc));
+}
+
+void SDVoiceAudioProcessorEditor::paintTopBar (juce::Graphics& g, float sc)
+{
+    const auto& p = sd::bga::kPalette;
+    const float w = static_cast<float> (getWidth());
+    const float barH = 42.0f * sc;
+
+    g.setColour (p.bgBase);
+    g.fillRect (0.0f, 0.0f, w, barH);
+
+    // Horizontal orange scanlines
+    static const float kScanY[7] = { 6, 11, 16, 21, 26, 31, 36 };
+    const juce::Colour kScanCols[7] = {
+        p.accent4, p.accent3, p.accent2, p.accent, p.accent3, p.accent4, p.accent
+    };
+    const float lineH = std::max (1.0f, 1.0f * sc);
+    for (int i = 0; i < 7; ++i)
     {
-        const float x = 10.0f * sc;
-        const float bw = sidebarW - 20.0f * sc;
-        const float bh = 10.0f * sc;
-        const juce::Font labelFont = monoFont (guardedFontSize (11.0f, sc));
-        g.setColour (p.textMain);
-        g.setFont (labelFont);
-        g.drawText (label, x, y, bw, 14.0f * sc, juce::Justification::centredLeft, true);
-        if (showNumeric)
+        g.setColour (kScanCols[i]);
+        g.fillRect (0.0f, kScanY[i] * sc, w, lineH);
+    }
+
+    // Bottom 2px black border
+    g.setColour (p.inkBlack);
+    g.fillRect (0.0f, barH - 2.0f * sc, w, std::max (1.5f, 2.0f * sc));
+
+    // Left: Outlined bold logo "SD-VOICE"
+    drawOutlinedLogo (g, 12.0f * sc, 9.0f * sc, sc);
+
+    // Version badge "v0.2.2"
+    const float vx = 148.0f * sc;
+    const float vy = 13.0f * sc;
+    const float vw = 40.0f * sc;
+    const float vh = 15.0f * sc;
+    g.setColour (p.inkBlack);
+    g.fillRect (vx, vy, vw, vh);
+    g.setColour (p.bgBase);
+    g.setFont (monoFont (sd::bga::fontPx (9.4f, sc)));
+    g.drawText ("v0.2.2", juce::Rectangle<float> (vx, vy, vw, vh),
+                juce::Justification::centred, false);
+}
+
+void SDVoiceAudioProcessorEditor::paintWaveformMonitor (juce::Graphics& g, float sc)
+{
+    const auto& p = sd::bga::kPalette;
+    const float x = sd::bga::kWaveX * sc;
+    const float y = sd::bga::kVizY * sc;
+    const float W = sd::bga::kWaveW * sc;
+    const float topRulerH = sd::bga::kRulerTopH * sc;
+    const float canvasY = y + topRulerH;
+    const float canvasH = sd::bga::kWaveCanvasH * sc;
+    const float botRulerY = canvasY + canvasH;
+    const float botRulerH = sd::bga::kRulerBotH * sc;
+    const float sumY = botRulerY + botRulerH;
+    const float sumH = sd::bga::kSummaryBarH * sc;
+
+    // Outer light side borders
+    g.setColour (p.bgBase);
+    g.fillRect (x, y, W, sd::bga::kVizH * sc);
+    g.setColour (p.lineMuted);
+    g.fillRect (x, y, 1.0f, sd::bga::kVizH * sc);
+    g.fillRect (x + W - 1.0f, y, 1.0f, sd::bga::kVizH * sc);
+
+    // Top & bottom orange ruler baselines
+    const float rLineW = std::max (1.0f, 1.5f * sc);
+    g.setColour (p.accent);
+    g.fillRect (x, canvasY - rLineW, W, rLineW);
+    g.fillRect (x, botRulerY, W, rLineW);
+
+    const auto rulerFont = monoFont (sd::bga::fontPx (8.5f, sc));
+    g.setFont (rulerFont);
+    const int steps = 48; // 2.4s / 0.05s minor ticks
+    for (int i = 0; i <= steps; ++i)
+    {
+        const float tx = x + (static_cast<float> (i) / steps) * (W - 2.0f * sc) + 1.0f * sc;
+        const bool major = (i % 12 == 0);
+        const bool mid = (i % 6 == 0);
+        const float tickW = major ? std::max (1.0f, 1.4f * sc) : std::max (0.8f, 1.0f * sc);
+
+        const float tyTop = y + (major ? 9.0f : (mid ? 12.0f : 14.0f)) * sc;
+        g.setColour (p.accent);
+        g.fillRect (tx, tyTop, tickW, canvasY - tyTop);
+
+        const float tyBotH = (major ? 9.0f : (mid ? 6.0f : 4.0f)) * sc;
+        g.fillRect (tx, botRulerY, tickW, tyBotH);
+
+        if (major)
         {
-            const juce::String num = juce::String::formatted ("%.1f", sd::ui::zeroRounded (db));
-            g.drawText (num, x, y, bw, 14.0f * sc, juce::Justification::centredRight, true);
+            const float sec = -2.4f + (static_cast<float> (i) / steps) * 2.4f;
+            const juce::String lbl = juce::String (sec, 1) + "s";
+            const auto just = (i == 0) ? juce::Justification::centredLeft
+                            : (i == steps) ? juce::Justification::centredRight
+                            : juce::Justification::centred;
+            const float lx = (i == 0) ? (x + 3.0f * sc)
+                           : (i == steps) ? (x + W - 40.0f * sc)
+                           : (tx - 20.0f * sc);
+            g.setColour (p.inkBlack);
+            g.drawText (lbl, juce::Rectangle<float> (lx, y, 37.0f * sc, 9.0f * sc), just, false);
         }
-        g.setColour (p.postFill);
-        g.fillRect (x, y + 15.0f * sc, bw, bh);
-        const float frac = juce::jlimit (0.0f, 1.0f, (db - minDb) / (maxDb - minDb));
-        if (grZones)
+    }
+
+    // Center waveform canvas
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (juce::Rectangle<float> (x, canvasY, W, canvasH).getSmallestIntegerContainer());
+
+        const float midY = canvasY + canvasH * 0.5f;
+        const float maxH = canvasH * 0.46f;
+        const float colW = W / static_cast<float> (sd::bga::kWaveCols);
+
+        // Horizontal guides: +/-1.0, +/-0.5, 0.0
+        const float guides[5] = { 1.0f, 0.5f, 0.0f, -0.5f, -1.0f };
+        for (float gv : guides)
         {
-            // Segmented fill: each zone fills up to the current
-            // GR (zone boundaries at 4 and 8 dB of the meter
-            // scale, derived from minDb / maxDb).
-            const float z1 = (4.0f - minDb) / (maxDb - minDb);
-            const float z2 = (8.0f - minDb) / (maxDb - minDb);
-            const float seg1 = juce::jlimit (0.0f, z1, frac);
-            const float seg2 = juce::jlimit (0.0f, z2 - z1, frac - z1);
-            const float seg3 = juce::jlimit (0.0f, 1.0f - z2, frac - z2);
-            g.setColour (p.textInverted);
-            g.fillRect (x, y + 15.0f * sc, bw * seg1, bh);
-            g.setColour (p.grMid);
-            g.fillRect (x + bw * z1, y + 15.0f * sc, bw * seg2, bh);
-            g.setColour (p.grHigh);
-            g.fillRect (x + bw * z2, y + 15.0f * sc, bw * seg3, bh);
+            const float gy = std::round (midY - gv * maxH);
+            g.setColour (gv == 0.0f ? p.lineMuted : p.lineLight);
+            g.fillRect (x, gy, W, 1.0f);
+        }
+
+        if (auditionMode != 0)
+        {
+            // Audition mode: contiguous filled polygons (no vertical bar seams)
+            juce::Path audOuter, audInner;
+            for (int i = 0; i < sd::bga::kWaveCols; ++i)
+            {
+                const auto& f = waveHistory[static_cast<size_t> ((waveHead + i) % sd::bga::kWaveCols)];
+                const float px = x + (static_cast<float> (i) + 0.5f) * colW;
+                const float a = juce::jlimit (0.0f, 1.0f, f.auditionAmp) * maxH;
+                const float ai = a * 0.58f;
+                if (i == 0) { audOuter.startNewSubPath (px, midY - a); audInner.startNewSubPath (px, midY - ai); }
+                else        { audOuter.lineTo (px, midY - a);         audInner.lineTo (px, midY - ai); }
+            }
+            for (int i = sd::bga::kWaveCols - 1; i >= 0; --i)
+            {
+                const auto& f = waveHistory[static_cast<size_t> ((waveHead + i) % sd::bga::kWaveCols)];
+                const float px = x + (static_cast<float> (i) + 0.5f) * colW;
+                const float a = juce::jlimit (0.0f, 1.0f, f.auditionAmp) * maxH;
+                const float ai = a * 0.58f;
+                audOuter.lineTo (px, midY + a);
+                audInner.lineTo (px, midY + ai);
+            }
+            audOuter.closeSubPath();
+            audInner.closeSubPath();
+            g.setColour (p.inkBlack);
+            g.fillPath (audOuter);
+            g.setColour (p.accent);
+            g.fillPath (audInner);
+
+            // Audition banner
+            const juce::String bannerText = (auditionMode == 1) ? "MODE: SC LISTEN"
+                                          : (auditionMode == 2) ? "MODE: DE-ESS DELTA"
+                                          : "MODE: RES DELTA";
+            const float banX = x + 6.0f * sc;
+            const float banY = canvasY + 4.0f * sc;
+            const float banW = 126.0f * sc;
+            const float banH = 15.0f * sc;
+            g.setColour (p.inkBlack);
+            g.fillRect (banX, banY, banW, banH);
+            g.setColour (p.accent);
+            g.drawRect (banX, banY, banW, banH, 1.0f);
+            g.setFont (monoFont (sd::bga::fontPx (9.0f, sc)));
+            g.drawText (bannerText, juce::Rectangle<float> (banX, banY, banW, banH),
+                        juce::Justification::centred, false);
         }
         else
         {
-            g.setColour (p.textInverted);
-            g.fillRect (x, y + 15.0f * sc, bw * frac, bh);
+            // 1 & 2. PRE (black) and POST (orange) waveforms as seamless filled polygons
+            juce::Path prePoly, postPoly, preTop, preBot;
+            bool hasAnyPre = false;
+            for (int i = 0; i < sd::bga::kWaveCols; ++i)
+            {
+                const auto& f = waveHistory[static_cast<size_t> ((waveHead + i) % sd::bga::kWaveCols)];
+                const float px = x + (static_cast<float> (i) + 0.5f) * colW;
+                const float pyPre = (f.prePeak < 0.002f) ? 0.0f : juce::jlimit (0.0f, 1.04f, f.prePeak) * maxH;
+                const float pyPost = (f.postPeak < 0.002f) ? 0.0f : juce::jlimit (0.0f, 1.04f, f.postPeak) * maxH;
+                if (pyPre > 0.0f) hasAnyPre = true;
+                if (i == 0)
+                {
+                    prePoly.startNewSubPath (px, midY - pyPre);
+                    postPoly.startNewSubPath (px, midY - pyPost);
+                    preTop.startNewSubPath (px, midY - pyPre);
+                    preBot.startNewSubPath (px, midY + pyPre);
+                }
+                else
+                {
+                    prePoly.lineTo (px, midY - pyPre);
+                    postPoly.lineTo (px, midY - pyPost);
+                    preTop.lineTo (px, midY - pyPre);
+                    preBot.lineTo (px, midY + pyPre);
+                }
+            }
+            for (int i = sd::bga::kWaveCols - 1; i >= 0; --i)
+            {
+                const auto& f = waveHistory[static_cast<size_t> ((waveHead + i) % sd::bga::kWaveCols)];
+                const float px = x + (static_cast<float> (i) + 0.5f) * colW;
+                const float pyPre = (f.prePeak < 0.002f) ? 0.0f : juce::jlimit (0.0f, 1.04f, f.prePeak) * maxH;
+                const float pyPost = (f.postPeak < 0.002f) ? 0.0f : juce::jlimit (0.0f, 1.04f, f.postPeak) * maxH;
+                prePoly.lineTo (px, midY + pyPre);
+                postPoly.lineTo (px, midY + pyPost);
+            }
+            prePoly.closeSubPath();
+            postPoly.closeSubPath();
+
+            g.setColour (p.inkBlack);
+            g.fillPath (prePoly);
+            g.setColour (p.accent);
+            g.fillPath (postPoly);
+
+            // 3. 1px #141414 PRE outline trace (so orange boost pops out clearly)
+            if (hasAnyPre)
+            {
+                g.setColour (p.inkBlack);
+                g.strokePath (preTop, juce::PathStrokeType (std::max (0.8f, 1.0f * sc)));
+                g.strokePath (preBot, juce::PathStrokeType (std::max (0.8f, 1.0f * sc)));
+            }
+
+            // 4. Top-down GR overlay strips with contiguous integer bounds (no vertical seams)
+            const float grScale = (36.0f * sc) / 12.0f;
+            const float maxStripH = 36.0f * sc;
+            for (int i = 0; i < sd::bga::kWaveCols; ++i)
+            {
+                const auto& f = waveHistory[static_cast<size_t> ((waveHead + i) % sd::bga::kWaveCols)];
+                const float bx0 = std::floor (x + static_cast<float> (i) * colW);
+                const float bx1 = std::floor (x + static_cast<float> (i + 1) * colW);
+                const float bw = std::max (1.0f, bx1 - bx0);
+                if (f.pbGr > 0.15f)
+                {
+                    g.setColour (p.accentPb);
+                    g.fillRect (bx0, canvasY, bw, std::min (maxStripH, f.pbGr * grScale));
+                }
+                if (f.deessGr > 0.15f)
+                {
+                    g.setColour (p.accent);
+                    g.fillRect (bx0, canvasY, bw, std::min (maxStripH, f.deessGr * grScale));
+                }
+                if (f.resMaxGr > 0.15f)
+                {
+                    g.setColour (p.inkBlack);
+                    g.fillRect (bx0, canvasY, bw, std::min (26.0f * sc, f.resMaxGr * grScale * 0.72f));
+                }
+            }
+
+            // 5. Leveler gain correction curve (+/-6 dB): white casing + black line
+            juce::Path levPath;
+            for (int i = 0; i < sd::bga::kWaveCols; ++i)
+            {
+                const auto& f = waveHistory[static_cast<size_t> ((waveHead + i) % sd::bga::kWaveCols)];
+                const float px = x + (static_cast<float> (i) + 0.5f) * colW;
+                const float py = midY - (juce::jlimit (-6.0f, 6.0f, f.levDb) / 6.0f) * (maxH * 0.65f);
+                if (i == 0) levPath.startNewSubPath (px, py);
+                else        levPath.lineTo (px, py);
+            }
+            g.setColour (p.bgBase);
+            g.strokePath (levPath, juce::PathStrokeType (std::max (2.0f, 3.2f * sc)));
+            g.setColour (p.inkBlack);
+            g.strokePath (levPath, juce::PathStrokeType (std::max (1.0f, 1.6f * sc)));
         }
+    }
+
+    // Bottom GR summary bar
+    g.setColour (p.bgBase);
+    g.fillRect (x, sumY, W, sumH);
+    g.setColour (p.inkBlack);
+    g.fillRect (x, sumY, W, 1.0f);
+    g.fillRect (x, sumY + sumH - 1.0f, W, 1.0f);
+
+    const auto sumFont = monoFont (sd::bga::fontPx (8.8f, sc));
+    g.setFont (sumFont);
+    const float lv = levelerOnState ? sd::bga::zeroRounded (levelerGainDb) : 0.0f;
+    const juce::String lvStr = (lv >= 0.0f ? "+" : "") + juce::String (lv, 1) + " dB";
+
+    struct Chip { const char* lbl; juce::String val; float w; };
+    const Chip chips[5] = {
+        { "DE-ESS", "-" + juce::String (sd::bga::zeroRounded (pkDeessGr), 1) + " dB", 92.0f },
+        { "RES",    "-" + juce::String (sd::bga::zeroRounded (pkResGr), 1) + " dB",   78.0f },
+        { "PLOS",   "-" + juce::String (sd::bga::zeroRounded (pkPlosGr), 1) + " dB",  82.0f },
+        { "BRTH",   "-" + juce::String (sd::bga::zeroRounded (pkBreathGr), 1) + " dB",82.0f },
+        { "LVL",    lvStr,                                                             76.0f }
     };
-    meterBar (100.0f * sc, "IN Pre", inLevelDb, -40.0f, 0.0f, false, true);
-    // While the clip latch holds, "CLIP" replaces the OUT numeric
-    // readout in the same row (review 2.6).
-    meterBar (140.0f * sc, "OUT", outLevelDb, -40.0f, 0.0f, false, outClipHoldTicks == 0);
-    // OUT clip latch (review 2.6): "CLIP" in grHigh, right
-    // aligned in the OUT label row, while the latch holds.
-    if (outClipHoldTicks > 0)
+    float cx = x + 6.0f * sc;
+    for (const auto& c : chips)
     {
-        g.setColour (p.grHigh);
-        g.setFont (monoFont (guardedFontSize (11.0f, sc)));
-        g.drawText ("CLIP", 10.0f * sc, 140.0f * sc, sidebarW - 20.0f * sc, 14.0f * sc,
-                    juce::Justification::centredRight, true);
+        g.setColour (p.textMuted);
+        const float lw = juce::GlyphArrangement::getStringWidth (sumFont, c.lbl) + 3.0f * sc;
+        g.drawText (c.lbl, juce::Rectangle<float> (cx, sumY, lw, sumH),
+                    juce::Justification::centredLeft, false);
+        g.setColour (p.inkBlack);
+        g.drawText (c.val, juce::Rectangle<float> (cx + lw, sumY, c.w * sc - lw, sumH),
+                    juce::Justification::centredLeft, false);
+        cx += (c.w + 8.0f) * sc;
     }
-    // GR meters fill left-to-right as attenuation increases (0 dB = empty, 12 dB GR = full).
-    meterBar (180.0f * sc, "DE-ESS GR", grDb, 0.0f, 12.0f, true, false);
-    meterBar (212.0f * sc, "RES 350 GR", resBandGrDb[0], 0.0f, 12.0f, true, false);
-    meterBar (242.0f * sc, "RES 800 GR", resBandGrDb[1], 0.0f, 12.0f, true, false);
-    meterBar (272.0f * sc, "RES 1.8K GR", resBandGrDb[2], 0.0f, 12.0f, true, false);
-    meterBar (302.0f * sc, "RES 4K GR", resBandGrDb[3], 0.0f, 12.0f, true, false);
-    meterBar (332.0f * sc, "RES 11K GR", resBandGrDb[4], 0.0f, 12.0f, true, false);
-    meterBar (368.0f * sc, "PLOSIVE GR", plosiveGrDb, 0.0f, 12.0f, true, false);
-    meterBar (398.0f * sc, "BREATH GR", breathGrDb, 0.0f, 12.0f, true, false);
 
-    // Filter-bank level strip (5 vertical bars, -60..0 dBFS):
-    // the same detector bands as the GR meters, so a band that
-    // is loud but not reducing is visible too. Base layout:
-    // title 432, bars 448..472, Hz labels 474..486; the rosette
-    // below is centred at 522 with radius 9 (review 1.2), clear
-    // of the 474-486 label band.
+    // Legend at right end
+    const float legX = x + W - 134.0f * sc;
+    g.setColour (p.lineMuted);
+    g.fillRect (legX - 6.0f * sc, sumY + 3.0f * sc, 1.0f, sumH - 6.0f * sc);
+    g.setColour (p.inkBlack);
+    g.setFont (monoFont (sd::bga::fontPx (9.2f, sc)));
+    g.drawText ("PRE:BLK / POST:ORG", juce::Rectangle<float> (legX, sumY, 130.0f * sc, sumH),
+                juce::Justification::centredRight, false);
+}
+
+void SDVoiceAudioProcessorEditor::paintRightViz (juce::Graphics& g, float sc)
+{
+    const auto& p = sd::bga::kPalette;
+    const float ox = sd::bga::kRightVizX * sc;
+    const float ow = sd::bga::kRightVizW * sc;
+
+    // 7-cell flat-top white/orange honeycomb (enlarged & higher contrast)
+    const float qVal = static_cast<float> (resSharpnessKnob.getValue());
+    sd::bga::drawHoneycombCluster (g, hexCells, resBandGrDb, maxResGrDb, qVal, resOnState, sc,
+                                   monoFont (sd::bga::fontPx (9.8f, sc)),
+                                   monoFont (sd::bga::fontPx (9.2f, sc)));
+
+    // IN(P) / OUT horizontal meter box
+    const float iy = sd::bga::kIoBoxY * sc;
+    g.setColour (p.inkBlack);
+    g.fillRect (ox, iy, ow, 1.0f);
+
+    const auto lblFont = monoFont (sd::bga::fontPx (9.2f, sc));
+    const float trackX = ox + 34.0f * sc;
+    const float trackW = ow - 34.0f * sc - 28.0f * sc - 14.0f * sc;
+    const float trackH = 8.0f * sc;
+
+    auto drawIoRow = [&] (float ry, const juce::String& label, float db, float peakDb, bool isOut)
     {
-        const float stripX = 10.0f * sc;
-        const float stripW = sidebarW - 20.0f * sc;
-        const float barTop = 448.0f * sc;
-        const float barH = 24.0f * sc;
-        const float gap = 4.0f * sc;
-        const float barW = (stripW - 4.0f * gap) / 5.0f;
-        g.setColour (p.textMain);
-        g.setFont (monoFont (guardedFontSize (11.0f, sc)));
-        g.drawText ("RES LEVEL", stripX, 432.0f * sc, stripW, 14.0f * sc,
-                    juce::Justification::centredLeft, true);
-        static const char* kBandHz[5] = { "350", "800", "1.8k", "4k", "11k" };
-        for (int b = 0; b < 5; ++b)
+        g.setColour (p.inkBlack);
+        g.setFont (lblFont);
+        g.drawText (label, juce::Rectangle<float> (ox, ry - 2.0f * sc, 28.0f * sc, 12.0f * sc),
+                    juce::Justification::centredLeft, false);
+
+        g.setColour (p.dimBg);
+        g.fillRect (trackX, ry, trackW, trackH);
+
+        const float frac = juce::jlimit (0.0f, 1.0f, (db + 40.0f) / 40.0f);
+        if (frac > 0.005f)
         {
-            const float bx = stripX + static_cast<float> (b) * (barW + gap);
-            g.setColour (p.postFill);
-            g.fillRect (bx, barTop, barW, barH);
-            const float frac = juce::jlimit (0.0f, 1.0f,
-                (resBandLevelDb[static_cast<size_t> (b)] + 60.0f) / 60.0f);
-            g.setColour (p.textInverted);
-            g.fillRect (bx, barTop + barH * (1.0f - frac), barW, barH * frac);
-            g.setColour (p.textMain);
-            g.setFont (monoFont (guardedFontSize (10.5f, sc)));
-            // Widened rect (review 2.1): "1.8k" measures 22.7 px
-            // at 10.5 px and overflowed the old 22.2 px rect at
-            // sc = 0.75. Height has the 12 px floor.
-            g.drawText (kBandHz[b], bx - 4.0f * sc, 474.0f * sc, barW + 8.0f * sc,
-                        std::max (12.0f * sc, 12.0f),
-                        juce::Justification::centred, true);
+            g.setColour (isOut ? p.accent : p.inkBlack);
+            g.fillRect (trackX, ry, trackW * frac, trackH);
         }
+
+        const float pkFrac = juce::jlimit (0.0f, 0.98f, (peakDb + 40.0f) / 40.0f);
+        if (peakDb > -59.0f)
+        {
+            g.setColour (p.inkBlack);
+            g.fillRect (trackX + trackW * pkFrac, ry, std::max (1.5f, 2.0f * sc), trackH);
+        }
+
+        g.setColour (p.inkBlack);
+        g.drawRect (trackX, ry, trackW, trackH, 1.0f);
+
+        const juce::String valStr = (db <= -59.0f) ? "-inf" : juce::String (static_cast<int> (std::round (db)));
+        g.drawText (valStr, juce::Rectangle<float> (trackX + trackW + 2.0f * sc, ry - 2.0f * sc, 24.0f * sc, 12.0f * sc),
+                    juce::Justification::centredRight, false);
+    };
+
+    drawIoRow (iy + 7.0f * sc, "IN(P)", inLevelDb, inPeakHold, false);
+    drawIoRow (iy + 21.0f * sc, "OUT", outLevelDb, outPeakHold, true);
+
+    // Scale + clickable CLIP badge
+    g.setColour (p.textMuted);
+    g.setFont (monoFont (sd::bga::fontPx (7.5f, sc)));
+    g.drawText ("-40 -20  0 dBFS", juce::Rectangle<float> (ox, iy + 35.0f * sc, ow - 44.0f * sc, 13.0f * sc),
+                juce::Justification::centredLeft, false);
+
+    clipBadgeRect = { ox + ow - 44.0f * sc, iy + 35.0f * sc, 30.0f * sc, 13.0f * sc };
+    g.setColour (outClipped ? p.inkBlack : p.dimBg);
+    g.fillRect (clipBadgeRect);
+    g.setColour (outClipped ? p.inkBlack : p.lineMuted);
+    g.drawRect (clipBadgeRect, 1.0f);
+    g.setColour (outClipped ? p.accent : p.textMuted);
+    g.setFont (monoFont (sd::bga::fontPx (8.0f, sc)));
+    g.drawText ("CLIP", clipBadgeRect, juce::Justification::centred, false);
+
+    // Vertical 4-ring stepped column
+    sd::bga::drawVerticalRings (g, ox + ow - 5.0f * sc, iy + 10.0f * sc, 11.0f * sc, 3.2f * sc, std::max (1.2f, 1.8f * sc));
+}
+
+void SDVoiceAudioProcessorEditor::paintModules (juce::Graphics& g, float sc)
+{
+    const auto& p = sd::bga::kPalette;
+    const auto idxFont = monoFont (sd::bga::fontPx (9.6f, sc));
+    const auto titleFont = displayFont (sd::bga::fontPx (11.5f, sc));
+    const auto microFont = monoFont (sd::bga::fontPx (9.0f, sc));
+    const auto monoSm = monoFont (sd::bga::fontPx (9.2f, sc));
+
+    // [01] INPUT
+    sd::bga::drawModuleHeader (g, sd::bga::kMod01X * sc, sd::bga::kMod01Y * sc, sd::bga::kMod01W * sc,
+                               sc, "01", "INPUT", idxFont, titleFont, "LR4 M/S");
+    g.setColour (monoOnState ? p.inkBlack : p.textMuted);
+    g.setFont (microFont);
+    const juce::String monoStatus = monoOnState
+        ? (juce::String (static_cast<int> (std::round (monoLowFreqKnob.getValue()))) + "Hz")
+        : "BYPASS";
+    g.drawText (monoStatus, juce::Rectangle<float> ((sd::bga::kMod01X + 66.0f) * sc,
+                                                    (sd::bga::kMod01Y + 26.0f) * sc,
+                                                    60.0f * sc, 18.0f * sc),
+                juce::Justification::centredLeft, false);
+
+    // [02] TRANSIENT + inline Plos / Brth GR bars
+    sd::bga::drawModuleHeader (g, sd::bga::kMod02X * sc, sd::bga::kMod02Y * sc, sd::bga::kMod02W * sc,
+                               sc, "02", "TRANSIENT", idxFont, titleFont, "PLOS / BRTH");
+    drawInlineGrBar (g, (sd::bga::kMod02X + 40.0f) * sc, (sd::bga::kMod02Y + 32.0f) * sc,
+                     28.0f * sc, 7.0f * sc, plosiveOnState ? plosiveGrDb : 0.0f,
+                     plosiveOnState ? p.accentPb : p.lineMuted, sc, monoSm, 24.0f * sc, false);
+    drawInlineGrBar (g, (sd::bga::kMod02X + 142.0f) * sc, (sd::bga::kMod02Y + 32.0f) * sc,
+                     28.0f * sc, 7.0f * sc, breathOnState ? breathGrDb : 0.0f,
+                     breathOnState ? p.accentPb : p.lineMuted, sc, monoSm, 24.0f * sc, false);
+
+    // [03] DE-ESSER + header wide GR bar + right-side readout & rings
+    sd::bga::drawModuleHeader (g, sd::bga::kMod03X * sc, sd::bga::kMod03Y * sc, sd::bga::kMod03W * sc,
+                               sc, "03", "DE-ESSER", idxFont, titleFont);
+    g.setColour (deesserOnState ? p.textMuted : p.lineMuted);
+    g.setFont (microFont);
+    g.drawText ("GR", juce::Rectangle<float> ((sd::bga::kMod03X + 230.0f) * sc,
+                                              sd::bga::kMod03Y * sc, 18.0f * sc, 18.0f * sc),
+                juce::Justification::centredRight, false);
+    drawInlineGrBar (g, (sd::bga::kMod03X + 252.0f) * sc, (sd::bga::kMod03Y + 6.0f) * sc,
+                     82.0f * sc, 7.0f * sc, deesserOnState ? grDb : 0.0f,
+                     deesserOnState ? p.accent : p.lineMuted, sc, monoSm, 42.0f * sc, true);
+
+    // Right-side de-esser readout (uses sdvoice::deesserThresholdDb directly!)
+    {
+        const float sx = (sd::bga::kMod03X + 266.0f) * sc;
+        const float sy = (sd::bga::kMod03Y + 54.0f) * sc;
+        g.setColour (p.lineMuted);
+        g.fillRect (sx, sy, 1.0f, 74.0f * sc);
+
+        const float sensVal = static_cast<float> (deesserSensitivityKnob.getValue());
+        const float thrDb = sdvoice::deesserThresholdDb (sensVal);
+        const bool isShelf = (deesserModeBox.getSelectedItemIndex() == 1);
+
+        auto kv = [&] (float ky, const char* k, const juce::String& v)
+        {
+            g.setColour (p.textSub);
+            g.setFont (monoFont (sd::bga::fontPx (9.0f, sc)));
+            g.drawText (k, juce::Rectangle<float> (sx + 8.0f * sc, ky, 80.0f * sc, 11.0f * sc),
+                        juce::Justification::centredLeft, false);
+            g.setColour (deesserOnState ? p.inkBlack : p.textMuted);
+            g.setFont (monoFont (sd::bga::fontPx (9.6f, sc)));
+            g.drawText (v, juce::Rectangle<float> (sx + 8.0f * sc, ky + 10.0f * sc, 80.0f * sc, 12.0f * sc),
+                        juce::Justification::centredLeft, false);
+        };
+        kv (sy + 4.0f * sc,  "THRESHOLD", juce::String (thrDb, 1) + " dB");
+        kv (sy + 27.0f * sc, "DETECTOR",  "HF / BB REL");
+        kv (sy + 50.0f * sc, "MODE",      isShelf ? "SHELF" : "PEAK");
+
+        sd::bga::drawVerticalRings (g, (sd::bga::kMod03X + sd::bga::kMod03W - 8.0f) * sc,
+                                    sy + 11.0f * sc, 14.0f * sc, 4.0f * sc, std::max (1.2f, 2.0f * sc));
     }
 
-    // Honeycomb decoration in the sidebar's free space
-    // (cached in resized() so 30 Hz repaints skip path rebuild).
-    if (! rosetteFillPath.isEmpty())
-    {
-        g.setColour (p.textInverted);
-        g.fillPath (rosetteFillPath);
-        g.setColour (p.mainAccent);
-        g.strokePath (rosetteStrokePath, sd::ui::decorStroke (rosetteStrokeW));
-    }
+    // [04] RESONANCE + header max GR
+    sd::bga::drawModuleHeader (g, sd::bga::kMod04X * sc, sd::bga::kMod04Y * sc, sd::bga::kMod04W * sc,
+                               sc, "04", "RESONANCE", idxFont, titleFont);
+    g.setColour (p.textSub);
+    g.setFont (microFont);
+    g.drawText ("5-BAND // BRIDGE MIN", juce::Rectangle<float> ((sd::bga::kMod04X + 188.0f) * sc,
+                                                                sd::bga::kMod04Y * sc, 138.0f * sc, 18.0f * sc),
+                juce::Justification::centredRight, false);
+    g.setColour (resOnState ? p.inkBlack : p.textMuted);
+    g.setFont (monoSm);
+    g.drawText ("-" + juce::String (sd::bga::zeroRounded (resOnState ? maxResGrDb : 0.0f), 1) + " dB",
+                juce::Rectangle<float> ((sd::bga::kMod04X + 328.0f) * sc,
+                                        sd::bga::kMod04Y * sc, 48.0f * sc, 18.0f * sc),
+                juce::Justification::centredRight, false);
+    g.setColour (p.textSub);
+    g.setFont (microFont);
+    g.drawText ("350 / 800 / 1.8k / 4k / 11k",
+                juce::Rectangle<float> ((sd::bga::kMod04X + 196.0f) * sc,
+                                        (sd::bga::kMod04Y + 26.0f) * sc, 180.0f * sc, 18.0f * sc),
+                juce::Justification::centredRight, false);
 
-    // Section headers (band height has the 13 px floor, review
-    // 2.1: at sc = 0.75 the 14 * sc band would be 10.5 px, the
-    // same as the font floor).
-    const float mainX = sidebarW + 8.0f * sc;
-    const float mainW = w - mainX - 8.0f * sc;
-    const juce::Font sectionFont = displayFont (guardedFontSize (13.0f, sc));
-    const float headerH = std::max (14.0f * sc, 13.0f);
-    drawSectionHeader (g, { mainX, kSectionY[0] * sc, mainW, headerH }, "INPUT", sectionFont, sc);
-    drawSectionHeader (g, { mainX, kSectionY[1] * sc, mainW, headerH }, "TRANSIENT", sectionFont, sc, dimTransient);
-    drawSectionHeader (g, { mainX, kSectionY[2] * sc, mainW, headerH }, "DE-ESSER", sectionFont, sc, dimDeesser);
-    drawSectionHeader (g, { mainX, kSectionY[3] * sc, mainW, headerH }, "RESONANCE", sectionFont, sc, dimResonance);
-    drawSectionHeader (g, { mainX, kSectionY[4] * sc, mainW, headerH }, "TONE & LEVEL", sectionFont, sc, dimToneLevel);
-    drawSectionHeader (g, { mainX, kSectionY[5] * sc, mainW, headerH }, "OUTPUT", sectionFont, sc);
-
-    // Leveler bipolar correction meter (-6..0..+6 dB) in
-    // TONE & LEVEL: a vertical bar whose fill grows from the
-    // centre tick, with a numeric readout below. The meter sits
-    // clear of the section header (review 1.3): my = 403, so
-    // "+6" (390-402) clears the 374-388 header band and the
-    // numeric (448-460) ends exactly at the next header (460).
-    // The fill and +/-6 text dim on the leveler alone
-    // (!levelerOn), not on dimToneLevel (which also covers
-    // Presence).
+    // [05] TONE & LEVEL + header bipolar Leveler meter (dimmed only when !levelerOn)
+    sd::bga::drawModuleHeader (g, sd::bga::kMod05X * sc, sd::bga::kMod05Y * sc, sd::bga::kMod05W * sc,
+                               sc, "05", "TONE & LEVEL", idxFont, titleFont);
     {
-        const float mx = mainX + kLevMeterX * sc;
-        const float my = (kSectionY[4] + 29.0f) * sc;
-        const float mw = kLevMeterW * sc;
-        const float mh = 32.0f * sc;
+        const float lx = (sd::bga::kMod05X + 155.0f) * sc;
+        const float ly = (sd::bga::kMod05Y + 5.0f) * sc;
+        const float lw = 66.0f * sc;
+        const float lh = 8.0f * sc;
         const bool levOff = ! levelerOnState;
-        g.setColour (p.borderLine);
-        g.fillRect (mx, my, mw, mh);
-        const float centreY = my + mh * 0.5f;
-        const float clamped = juce::jlimit (-6.0f, 6.0f, levelerGainDb);
-        const float fillH = std::abs (clamped) / 6.0f * (mh * 0.5f);
-        g.setColour (levOff ? p.borderLine : p.mainAccent);
-        if (clamped >= 0.0f)
-            g.fillRect (mx, centreY - fillH, mw, fillH);
-        else
-            g.fillRect (mx, centreY, mw, fillH);
-        g.setColour (p.textMain);
-        g.fillRect (mx - 2.0f * sc, centreY - 0.75f * sc, mw + 4.0f * sc, 1.5f * sc);
-        g.setFont (monoFont (guardedFontSize (10.5f, sc)));
-        g.setColour (levOff ? p.textDisabled : p.textMain);
-        g.drawText ("+6", mx - 6.0f * sc, my - 13.0f * sc, mw + 12.0f * sc, 12.0f * sc,
-                    juce::Justification::centred, true);
-        g.drawText ("-6", mx - 6.0f * sc, my + mh + 1.0f * sc, mw + 12.0f * sc, 12.0f * sc,
-                    juce::Justification::centred, true);
-        const float shown = sd::ui::zeroRounded (levelerGainDb);
-        // "%+.0f" below sc = 0.9 (review 1.3): "%+.1f" does not
-        // fit the 21 px rect at the minimum size.
-        const juce::String numText = sc >= 0.9f
-            ? juce::String::formatted ("%+.1f", shown)
-            : juce::String::formatted ("%+.0f", shown);
-        g.drawText (numText,
-                    mx - 6.0f * sc, my + mh + 13.0f * sc, mw + 12.0f * sc, 12.0f * sc,
-                    juce::Justification::centred, true);
+
+        g.setColour (p.dimBg);
+        g.fillRect (lx, ly, lw, lh);
+        const float clamped = juce::jlimit (-6.0f, 6.0f, levOff ? 0.0f : levelerGainDb);
+        const float fillW = (std::abs (clamped) / 6.0f) * (lw * 0.5f);
+        if (fillW > 0.5f)
+        {
+            g.setColour (levOff ? p.lineMuted : p.accent);
+            g.fillRect (clamped >= 0.0f ? (lx + lw * 0.5f) : (lx + lw * 0.5f - fillW),
+                        ly, fillW, lh);
+        }
+        g.setColour (levOff ? p.lineMuted : p.inkBlack);
+        g.drawRect (lx, ly, lw, lh, 1.0f);
+        g.fillRect (lx + lw * 0.5f - 0.5f, ly - 1.0f, 1.0f, lh + 2.0f);
+
+        const float shown = sd::bga::zeroRounded (levOff ? 0.0f : levelerGainDb);
+        const juce::String txt = (shown >= 0.0f ? "+" : "") + juce::String (shown, 1);
+        g.setColour (levOff ? p.textMuted : p.inkBlack);
+        g.setFont (monoSm);
+        g.drawText (txt, juce::Rectangle<float> (lx + lw + 3.0f * sc, ly - 3.0f * sc, 29.0f * sc, 14.0f * sc),
+                    juce::Justification::centredRight, false);
     }
 
-    // Knob labels. A label is abbreviated only when the measured
-    // width (real font advances) exceeds its rect (review 2.1):
-    // the rect starts exactly at the component bottom (no
-    // overlap with the value box) and is 76 * sc wide (the
-    // 64 * sc component plus 6 * sc each side).
-    g.setColour (p.textMain);
-    const juce::Font knobLabelFont = monoFont (guardedFontSize (11.0f, sc));
-    g.setFont (knobLabelFont);
-    auto label = [&] (juce::Component& c, const juce::String& t)
+    // [06] OUTPUT + route tag & SIG label
+    sd::bga::drawModuleHeader (g, sd::bga::kMod06X * sc, sd::bga::kMod06Y * sc, sd::bga::kMod06W * sc,
+                               sc, "06", "OUTPUT", idxFont, titleFont);
+    const juce::String rTag = (auditionMode == 1) ? "SC"
+                            : (auditionMode == 2) ? "D-DLT"
+                            : (auditionMode == 3) ? "R-DLT"
+                            : "NORM";
+    const juce::String rSig = (auditionMode == 1) ? "SIG: HPF TRIGGER"
+                            : (auditionMode == 2) ? "SIG: DE-ESS CUT"
+                            : (auditionMode == 3) ? "SIG: RES CUT"
+                            : "SIG: MAIN CHAIN";
+    const float tagW = 34.0f * sc;
+    const float tagH = 15.0f * sc;
+    const float tagX = (sd::bga::kMod06X + sd::bga::kMod06W) * sc - tagW;
+    const float tagY = (sd::bga::kMod06Y + 2.0f) * sc;
+    g.setColour (auditionMode != 0 ? p.inkBlack : p.dimBg);
+    g.fillRect (tagX, tagY, tagW, tagH);
+    g.setColour (p.inkBlack);
+    g.drawRect (tagX, tagY, tagW, tagH, 1.0f);
+    g.setColour (auditionMode != 0 ? p.accent : p.inkBlack);
+    g.setFont (monoFont (sd::bga::fontPx (8.0f, sc)));
+    g.drawText (rTag, juce::Rectangle<float> (tagX, tagY, tagW, tagH),
+                juce::Justification::centred, false);
+
+    g.setColour (p.inkBlack);
+    g.setFont (monoFont (sd::bga::fontPx (8.0f, sc)));
+    g.drawText (rSig, juce::Rectangle<float> (sd::bga::kMod06X * sc,
+                                              (sd::bga::kMod06Y + 26.0f) * sc,
+                                              sd::bga::kMod06W * sc, 18.0f * sc),
+                juce::Justification::centredLeft, true);
+}
+
+void SDVoiceAudioProcessorEditor::paintKnobLabels (juce::Graphics& g, float sc)
+{
+    const auto& p = sd::bga::kPalette;
+    g.setFont (makeUiBold (sd::bga::fontPx (9.8f, sc)));
+    auto lbl = [&] (juce::Slider& s, const char* text)
     {
-        const float lx = static_cast<float> (c.getX()) - 6.0f * sc;
-        const float lw = static_cast<float> (c.getWidth()) + 12.0f * sc;
-        juce::String text = t;
-        if (knobLabelFont.getStringWidthFloat (text) > lw)
-        {
-            // Known long labels and their short forms (measured
-            // ShareTechMono advances at 10.5 px: "Thresh" 34.0,
-            // "Output" 34.0, "MaxRed" 34.0, "MaxCor" 34.0,
-            // "Str" 17.0, "In Gain" 39.7, "Mono Fq" 39.7).
-            if (text == "Threshold") text = "Thresh";
-            else if (text == "Output Gain") text = "Output";
-            else if (text == "Max Red.") text = "MaxRed";
-            else if (text == "Max Corr.") text = "MaxCor";
-            else if (text == "Strength") text = "Str";
-            else if (text == "Input Gain") text = "In Gain";
-            else if (text == "Mono Freq") text = "Mono Fq";
-        }
-        g.setColour (c.isEnabled() ? p.textMain : p.textDisabled);
-        g.drawText (text, static_cast<int> (lx),
-                    static_cast<int> (c.getY() + c.getHeight()),
-                    static_cast<int> (lw),
-                    static_cast<int> (14.0f * sc),
-                    juce::Justification::centred, true);
+        g.setColour (s.isEnabled() ? p.inkBlack : p.textMuted);
+        g.drawFittedText (text,
+                          s.getX() - 4, s.getBottom() + 1,
+                          s.getWidth() + 8, std::max (12, static_cast<int> (std::round (13.0f * sc))),
+                          juce::Justification::centred, 1, 0.88f);
     };
-    label (inputGainKnob, "Input Gain");
-    label (monoLowFreqKnob, "Mono Freq");
-    label (plosiveAmountKnob, "Amount");
-    label (breathAmountKnob, "Amount");
-    label (deesserFreqKnob, "Freq");
-    label (deesserSensitivityKnob, "Sens.");
-    label (deesserMaxReductionKnob, "Max Red.");
-    label (deesserReleaseKnob, "Release");
-    label (resLowKnob, "Low");
-    label (resMidKnob, "Mid");
-    label (resHighKnob, "High");
-    label (resSharpnessKnob, "Sharp");
-    label (resThresholdKnob, "Threshold");
-    label (resMaxReductionKnob, "Max Red.");
-    label (resReleaseKnob, "Release");
-    label (presenceFreqKnob, "Freq");
-    label (presenceGainKnob, "Gain");
-    label (levelerStrengthKnob, "Strength");
-    label (levelerMaxCorrectionKnob, "Max Corr.");
-    label (levelerSpillKnob, "Spill");
-    label (mixKnob, "Mix");
-    label (outputGainKnob, "Output Gain");
+
+    lbl (inputGainKnob,            "In Gain");
+    lbl (monoLowFreqKnob,          "Mono Freq");
+    lbl (plosiveAmountKnob,        "Plos Amt");
+    lbl (breathAmountKnob,         "Brth Amt");
+    lbl (deesserFreqKnob,          "Freq");
+    lbl (deesserSensitivityKnob,   "Sens.");
+    lbl (deesserMaxReductionKnob,  "Max Red.");
+    lbl (deesserReleaseKnob,       "Release");
+    lbl (resLowKnob,               "Low");
+    lbl (resMidKnob,               "Mid");
+    lbl (resHighKnob,              "High");
+    lbl (resSharpnessKnob,         "Sharp");
+    lbl (resThresholdKnob,         "Thr.");
+    lbl (resMaxReductionKnob,      "Max Red.");
+    lbl (resReleaseKnob,           "Release");
+    lbl (presenceFreqKnob,         "Freq");
+    lbl (presenceGainKnob,         "Gain");
+    lbl (levelerStrengthKnob,      "Str.");
+    lbl (levelerMaxCorrectionKnob, "MaxC");
+    lbl (levelerSpillKnob,         "Spill");
+    lbl (mixKnob,                  "Mix");
+    lbl (outputGainKnob,           "Out Gain");
 }
 
 void SDVoiceAudioProcessorEditor::resized()
 {
-    const float sc = std::min (static_cast<float> (getWidth()) / 720.0f,
-                               static_cast<float> (getHeight()) / 560.0f);
-    const float sidebarW = sd::ui::kSidebarW * sc;
-    rosetteFillPath.clear();
-    rosetteStrokePath.clear();
-    // Rosette centre 522, radius 9 (review 1.2): the filter-bank
-    // level strip occupies the sidebar down to y=486, so the
-    // decoration shrinks and moves down to keep clearance (top
-    // outer edge ~495.9, bottom ~548.1 at sc = 1.0). The earlier
-    // centre-510 position left no margin below the strip.
-    sd::ui::addRosette7 (rosetteFillPath, rosetteStrokePath,
-                         sidebarW * 0.5f, 522.0f * sc, 9.0f * sc, 2.0f * sc);
-    rosetteStrokeW = sd::ui::strokeWidth (sd::ui::kLineSub, sc);
+    const float sc = static_cast<float> (getWidth()) / sd::bga::kBaseW;
 
-    // Scale factors for the combo-box / popup-menu fonts
-    // (review 2.8-(c)).
+    knobLookAndFeel.scaleFactor = sc;
     buttonLookAndFeel.scaleFactor = sc;
     buttonLookAndFeel.popupScale = sc;
 
+    hexCells = sd::bga::buildHoneycombCells (sd::bga::kRightVizX * sc, sd::bga::kVizY * sc, sc);
+
     layoutControls (sc);
 
-    // Centre the Resonance Advanced panel over the editor
-    // (review 2.7-(a)); it stays hidden until opened.
     if (resAdvPanel != nullptr)
     {
-        const int pw = static_cast<int> (560.0f * sc);
-        const int ph = static_cast<int> (320.0f * sc);
-        resAdvPanel->setBounds ((getWidth() - pw) / 2, (getHeight() - ph) / 2, pw, ph);
+        resAdvPanel->setBounds (static_cast<int> (std::round (26.0f * sc)),
+                                static_cast<int> (std::round (52.0f * sc)),
+                                static_cast<int> (std::round (744.0f * sc)),
+                                static_cast<int> (std::round (446.0f * sc)));
     }
 }
 
 void SDVoiceAudioProcessorEditor::layoutControls (float sc)
 {
-    const float sidebarW = sd::ui::kSidebarW * sc;
-    const float mainX = sidebarW + 8.0f * sc;
-    const float mainW = static_cast<float> (getWidth()) - mainX - 8.0f * sc;
-    const float knobSize = 44.0f * sc;
-    // Knob component height: rotary + value box, whose height is
-    // max(12, 12 * sc) (review 2.1).
-    const float knobH = knobSize + std::max (12.0f * sc, 12.0f);
-    const float rowY = 15.0f * sc;             // knob row offset in a section
-    const float toggleW = 84.0f * sc;
-    const float toggleH = 20.0f * sc;
+    // Top bar controls (y: 0..42, vertically centred at y=10)
+    const int topY = static_cast<int> (std::round (9.0f * sc));
+    const int topH = static_cast<int> (std::round (22.0f * sc));
 
-    // The knob LookAndFeel needs the scale before the knobs are
-    // positioned (getSliderLayout uses it).
-    knobLookAndFeel.scaleFactor = sc;
+    presetBox.setBounds (static_cast<int> (std::round (276.0f * sc)), topY,
+                         static_cast<int> (std::round (138.0f * sc)), topH);
+    abAButton.setBounds (static_cast<int> (std::round (418.0f * sc)), topY,
+                         static_cast<int> (std::round (24.0f * sc)), topH);
+    abBButton.setBounds (static_cast<int> (std::round (446.0f * sc)), topY,
+                         static_cast<int> (std::round (24.0f * sc)), topH);
+    abCopyButton.setBounds (static_cast<int> (std::round (474.0f * sc)), topY,
+                            static_cast<int> (std::round (64.0f * sc)), topH);
 
-    presetBox.setBounds (static_cast<int> (mainX), static_cast<int> (4.0f * sc),
-                         static_cast<int> (200.0f * sc), static_cast<int> (22.0f * sc));
-    abAButton.setBounds (static_cast<int> (mainX + 208.0f * sc), static_cast<int> (4.0f * sc),
-                         static_cast<int> (30.0f * sc), static_cast<int> (22.0f * sc));
-    abBButton.setBounds (static_cast<int> (mainX + 242.0f * sc), static_cast<int> (4.0f * sc),
-                         static_cast<int> (30.0f * sc), static_cast<int> (22.0f * sc));
-    abCopyButton.setBounds (static_cast<int> (mainX + 278.0f * sc), static_cast<int> (4.0f * sc),
-                            static_cast<int> (84.0f * sc), static_cast<int> (22.0f * sc));
-    // PDC badge (review 2.2): 64 * sc wide, mono Y2K font at the
-    // current scale.
-    pdcBadge.setBounds (static_cast<int> (mainX + 370.0f * sc), static_cast<int> (4.0f * sc),
-                        static_cast<int> (64.0f * sc), static_cast<int> (22.0f * sc));
-    pdcBadge.setFont (monoFont (guardedFontSize (11.0f, sc)));
+    pdcBadge.setBounds (static_cast<int> (std::round (656.0f * sc)), topY,
+                        static_cast<int> (std::round (64.0f * sc)), topH);
+    pdcBadge.setFont (monoFont (sd::bga::fontPx (9.0f, sc)));
 
-    // Knob components are 64 * sc wide (review 2.1): the rotary
-    // stays 44 * sc and centred, the 64 * sc value box fits
-    // inside the component. x is the rotary's left edge; the
-    // component extends 10 * sc each side, so rotary centres do
-    // not move.
-    auto knob = [&] (juce::Slider& s, float x, float y)
+    resAdvButton.setBounds (static_cast<int> (std::round (724.0f * sc)), topY,
+                            static_cast<int> (std::round (64.0f * sc)), topH);
+
+    const float knobW = 50.0f * sc;
+    const float knobH = 60.0f * sc; // 42 rotary + 2 gap + 16 value box
+    auto placeKnob = [&] (juce::Slider& s, float x, float y)
     {
-        s.setBounds (static_cast<int> (x - 10.0f * sc), static_cast<int> (y),
-                     static_cast<int> (64.0f * sc), static_cast<int> (knobH));
+        s.setBounds (static_cast<int> (std::round (x)),
+                     static_cast<int> (std::round (y)),
+                     static_cast<int> (std::round (knobW)),
+                     static_cast<int> (std::round (knobH)));
     };
-    auto toggle = [&] (juce::ToggleButton& b, float x, float y)
+    auto placeCtrl = [&] (juce::Component& c, float x, float y, float w, float h = 18.0f)
     {
-        b.setBounds (static_cast<int> (x), static_cast<int> (y),
-                     static_cast<int> (toggleW), static_cast<int> (toggleH));
+        c.setBounds (static_cast<int> (std::round (x)),
+                     static_cast<int> (std::round (y)),
+                     static_cast<int> (std::round (w * sc)),
+                     static_cast<int> (std::round (h * sc)));
     };
 
-    // INPUT: Input Gain, Mono Low toggle + Freq.
+    // [01] INPUT (10, 230, 166, 136)
     {
-        const float y = kSectionY[0] * sc + rowY;
-        knob (inputGainKnob, mainX + 8.0f * sc, y);
-        toggle (monoLowButton, mainX + 80.0f * sc, y);
-        knob (monoLowFreqKnob, mainX + 176.0f * sc, y);
+        const float mx = sd::bga::kMod01X * sc;
+        const float my = sd::bga::kMod01Y * sc;
+        placeCtrl (monoLowButton, mx, my + 26.0f * sc, 60.0f);
+        placeKnob (inputGainKnob,   mx + 22.0f * sc, my + 54.0f * sc);
+        placeKnob (monoLowFreqKnob, mx + 96.0f * sc, my + 54.0f * sc);
     }
 
-    // TRANSIENT: Plosive toggle + Amount, Breath toggle + Amount.
+    // [02] TRANSIENT (192, 230, 200, 136)
     {
-        const float y = kSectionY[1] * sc + rowY;
-        toggle (plosiveButton, mainX + 8.0f * sc, y);
-        knob (plosiveAmountKnob, mainX + 104.0f * sc, y);
-        toggle (breathButton, mainX + 176.0f * sc, y);
-        knob (breathAmountKnob, mainX + 272.0f * sc, y);
+        const float mx = sd::bga::kMod02X * sc;
+        const float my = sd::bga::kMod02Y * sc;
+        placeCtrl (plosiveButton, mx,              my + 26.0f * sc, 36.0f);
+        placeCtrl (breathButton,  mx + 102.0f * sc, my + 26.0f * sc, 36.0f);
+        placeKnob (plosiveAmountKnob, mx + 26.0f * sc,  my + 54.0f * sc);
+        placeKnob (breathAmountKnob,  mx + 126.0f * sc, my + 54.0f * sc);
     }
 
-    // DE-ESSER (review 2.7-(c)): the Deesser toggle moves to the
-    // left-top (like the other sections), the 4 knobs shift
-    // right, and the control column splits into lookahead /
-    // D-Delta (left) and mode / SC Listen (right).
+    // [03] DE-ESSER (408, 230, 382, 136)
     {
-        const float y = kSectionY[2] * sc + rowY;
-        toggle (deesserButton, mainX + 8.0f * sc, y);
-        knob (deesserFreqKnob, mainX + 100.0f * sc, y);
-        knob (deesserSensitivityKnob, mainX + 160.0f * sc, y);
-        knob (deesserMaxReductionKnob, mainX + 220.0f * sc, y);
-        knob (deesserReleaseKnob, mainX + 280.0f * sc, y);
-        lookaheadBox.setBounds (static_cast<int> (mainX + 336.0f * sc), static_cast<int> (y),
-                                static_cast<int> (100.0f * sc), static_cast<int> (toggleH));
-        deltaButton.setBounds (static_cast<int> (mainX + 336.0f * sc), static_cast<int> (y + 24.0f * sc),
-                               static_cast<int> (100.0f * sc), static_cast<int> (toggleH));
-        deesserModeBox.setBounds (static_cast<int> (mainX + 444.0f * sc), static_cast<int> (y),
-                                  static_cast<int> (96.0f * sc), static_cast<int> (toggleH));
-        deesserListenButton.setBounds (static_cast<int> (mainX + 444.0f * sc), static_cast<int> (y + 24.0f * sc),
-                                       static_cast<int> (96.0f * sc), static_cast<int> (toggleH));
+        const float mx = sd::bga::kMod03X * sc;
+        const float my = sd::bga::kMod03Y * sc;
+        placeCtrl (deesserButton,       mx,              my + 26.0f * sc, 54.0f);
+        placeCtrl (lookaheadBox,        mx + 58.0f * sc, my + 26.0f * sc, 68.0f);
+        placeCtrl (deesserModeBox,      mx + 130.0f * sc,my + 26.0f * sc, 54.0f);
+        placeCtrl (deltaButton,         mx + 188.0f * sc,my + 26.0f * sc, 56.0f);
+        placeCtrl (deesserListenButton, mx + 248.0f * sc,my + 26.0f * sc, 66.0f);
+
+        placeKnob (deesserFreqKnob,         mx + 4.0f * sc,   my + 54.0f * sc);
+        placeKnob (deesserSensitivityKnob,  mx + 70.0f * sc,  my + 54.0f * sc);
+        placeKnob (deesserMaxReductionKnob, mx + 136.0f * sc, my + 54.0f * sc);
+        placeKnob (deesserReleaseKnob,      mx + 202.0f * sc, my + 54.0f * sc);
     }
 
-    // RESONANCE: toggle + Delta + 7 knobs (Low, Mid, High, Sharp, Thr, Max, Rel).
-    const float resKnobsX = mainX + 104.0f * sc;
-    const float resGap = (mainW - 104.0f * sc - 8.0f * sc - 7.0f * knobSize) / 6.0f;
+    // [04] RESONANCE (10, 376, 378, 136)
     {
-        const float y = kSectionY[3] * sc + rowY;
-        toggle (resonanceButton, mainX + 8.0f * sc, y);
-        toggle (resDeltaButton, mainX + 8.0f * sc, y + 26.0f * sc);
-        knob (resLowKnob, resKnobsX, y);
-        knob (resMidKnob, resKnobsX + (knobSize + resGap), y);
-        knob (resHighKnob, resKnobsX + 2.0f * (knobSize + resGap), y);
-        knob (resSharpnessKnob, resKnobsX + 3.0f * (knobSize + resGap), y);
-        knob (resThresholdKnob, resKnobsX + 4.0f * (knobSize + resGap), y);
-        knob (resMaxReductionKnob, resKnobsX + 5.0f * (knobSize + resGap), y);
-        knob (resReleaseKnob, resKnobsX + 6.0f * (knobSize + resGap), y);
+        const float mx = sd::bga::kMod04X * sc;
+        const float my = sd::bga::kMod04Y * sc;
+        placeCtrl (resonanceButton, mx,               my + 26.0f * sc, 68.0f);
+        placeCtrl (resDeltaButton,  mx + 72.0f * sc,  my + 26.0f * sc, 54.0f);
+        placeCtrl (advInlineButton, mx + 130.0f * sc, my + 26.0f * sc, 62.0f);
+
+        const float step = 54.5f * sc;
+        placeKnob (resLowKnob,          mx + 0.0f * step, my + 54.0f * sc);
+        placeKnob (resMidKnob,          mx + 1.0f * step, my + 54.0f * sc);
+        placeKnob (resHighKnob,         mx + 2.0f * step, my + 54.0f * sc);
+        placeKnob (resSharpnessKnob,    mx + 3.0f * step, my + 54.0f * sc);
+        placeKnob (resThresholdKnob,    mx + 4.0f * step, my + 54.0f * sc);
+        placeKnob (resMaxReductionKnob, mx + 5.0f * step, my + 54.0f * sc);
+        placeKnob (resReleaseKnob,      mx + 6.0f * step, my + 54.0f * sc);
     }
 
-    // TONE & LEVEL: Presence toggle + 2 knobs, Leveler toggle +
-    // Mode combo + 3 knobs, bipolar meter at the right edge
-    // (drawn in paint at kLevMeterX).
+    // [05] TONE & LEVEL (404, 376, 256, 136)
     {
-        const float y = kSectionY[4] * sc + rowY;
-        const float pitch = 60.0f * sc;
-        toggle (presenceButton, mainX + 8.0f * sc, y);
-        knob (presenceFreqKnob, resKnobsX, y);
-        knob (presenceGainKnob, resKnobsX + pitch, y);
-        toggle (levelerButton, mainX + 236.0f * sc, y);
-        levelerModeBox.setBounds (static_cast<int> (mainX + 236.0f * sc),
-                                  static_cast<int> (y + 26.0f * sc),
-                                  static_cast<int> (toggleW), static_cast<int> (toggleH));
-        knob (levelerStrengthKnob, mainX + 332.0f * sc, y);
-        knob (levelerMaxCorrectionKnob, mainX + 332.0f * sc + pitch, y);
-        knob (levelerSpillKnob, mainX + 332.0f * sc + 2.0f * pitch, y);
+        const float mx = sd::bga::kMod05X * sc;
+        const float my = sd::bga::kMod05Y * sc;
+        placeCtrl (presenceButton, mx,               my + 26.0f * sc, 62.0f);
+        placeCtrl (levelerButton,  mx + 66.0f * sc,  my + 26.0f * sc, 56.0f);
+        placeCtrl (levelerModeBox, mx + 126.0f * sc, my + 26.0f * sc, 58.0f);
+
+        const float step = 51.5f * sc;
+        placeKnob (presenceFreqKnob,         mx + 0.0f * step, my + 54.0f * sc);
+        placeKnob (presenceGainKnob,         mx + 1.0f * step, my + 54.0f * sc);
+        placeKnob (levelerStrengthKnob,      mx + 2.0f * step, my + 54.0f * sc);
+        placeKnob (levelerMaxCorrectionKnob, mx + 3.0f * step, my + 54.0f * sc);
+        placeKnob (levelerSpillKnob,         mx + 4.0f * step, my + 54.0f * sc);
     }
 
-    // OUTPUT: Mix + Output Gain knobs, and the Resonance
-    // Advanced button in the section's free area (review
-    // 2.7-(a)).
+    // [06] OUTPUT (676, 376, 114, 136)
     {
-        const float y = kSectionY[5] * sc + rowY;
-        knob (mixKnob, mainX + 8.0f * sc, y);
-        knob (outputGainKnob, mainX + 68.0f * sc, y);
-        resAdvButton.setBounds (static_cast<int> (mainX + 140.0f * sc), static_cast<int> (y),
-                                static_cast<int> (170.0f * sc), static_cast<int> (toggleH));
+        const float mx = sd::bga::kMod06X * sc;
+        const float my = sd::bga::kMod06Y * sc;
+        placeKnob (mixKnob,        mx + 3.0f * sc,  my + 54.0f * sc);
+        placeKnob (outputGainKnob, mx + 60.0f * sc, my + 54.0f * sc);
     }
 }

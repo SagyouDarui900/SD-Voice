@@ -178,7 +178,7 @@ void SDVoiceAudioProcessor::parameterChanged (const juce::String& parameterID, f
     // or state is being applied (suppressPresetWatch > 0); the
     // no-arg priority resolve runs there instead.
     if (suppressPresetWatch.load() == 0)
-        enforceAuditionExclusivityNow (parameterID, newValue);
+        enforceAuditionExclusivity (parameterID, newValue);
 
     // A genuine manual edit clears the restore-echo guard
     // (review 3.8-(2)): the next host setCurrentProgram(0) is a
@@ -202,20 +202,51 @@ void SDVoiceAudioProcessor::parameterChanged (const juce::String& parameterID, f
         savedPresetIndex.store (-1);
 }
 
-void SDVoiceAudioProcessor::enforceAuditionExclusivityNow (const juce::String& changedID, float newNormalisedValue)
+void SDVoiceAudioProcessor::enforceAuditionExclusivity (const juce::String& changedID, float newValue)
+{
+    int winner = 0;
+    if (changedID == paramDeesserListen)
+        winner = 1;
+    else if (changedID == paramDeesserDelta)
+        winner = 2;
+    else if (changedID == paramResonanceDelta)
+        winner = 3;
+    else
+        return;
+
+    // Only a turn-on enforces anything; a turn-off leaves the
+    // other toggles alone.
+    if (newValue <= 0.5f)
+        return;
+
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        mm != nullptr && mm->isThisTheMessageThread())
+    {
+        applyAuditionExclusivityForWinner (winner);
+    }
+    else
+    {
+        // Off the message thread (e.g. host automation playback):
+        // defer setValueNotifyingHost() to handleAsyncUpdate().
+        pendingAuditionWinner_.store (winner, std::memory_order_relaxed);
+        triggerAsyncUpdate();
+    }
+}
+
+void SDVoiceAudioProcessor::applyAuditionExclusivityForWinner (int winner)
 {
     juce::RangedAudioParameter* others[2] = { nullptr, nullptr };
-    if (changedID == paramDeesserListen)
+    if (winner == 1)
     {
         others[0] = pDeesserDelta;
         others[1] = pResonanceDelta;
     }
-    else if (changedID == paramDeesserDelta)
+    else if (winner == 2)
     {
         others[0] = pDeesserListen;
         others[1] = pResonanceDelta;
     }
-    else if (changedID == paramResonanceDelta)
+    else if (winner == 3)
     {
         others[0] = pDeesserListen;
         others[1] = pDeesserDelta;
@@ -224,11 +255,6 @@ void SDVoiceAudioProcessor::enforceAuditionExclusivityNow (const juce::String& c
     {
         return;
     }
-    // Only a turn-on enforces anything; a turn-off leaves the
-    // other toggles alone. The recursive listener calls from the
-    // turn-offs below carry newValue 0 and return here.
-    if (newNormalisedValue <= 0.5f)
-        return;
     for (auto* other : others)
     {
         if (other != nullptr && plainValue (other) > 0.5f)
@@ -274,12 +300,15 @@ int SDVoiceAudioProcessor::lookaheadIndex() const noexcept
 
 void SDVoiceAudioProcessor::handleAsyncUpdate()
 {
-    // Message thread only (review 1.6): apply the latency the
-    // audio thread recorded. Coalesced triggers apply the latest
-    // pending value.
+    // Message thread only: apply any deferred latency and audition
+    // exclusivity changes recorded off the message thread.
     const int latency = pendingLatency_.exchange (-1, std::memory_order_relaxed);
     if (latency >= 0)
         setLatencySamples (latency);
+
+    const int winner = pendingAuditionWinner_.exchange (0, std::memory_order_relaxed);
+    if (winner > 0)
+        applyAuditionExclusivityForWinner (winner);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -337,11 +366,11 @@ SDVoiceAudioProcessor::createParameterLayout()
     // 34-35 Mix / Output Gain
     params.push_back (makeFloat (paramMix, "Mix", 0.0f, 100.0f, 100.0f, "%", 0.1f, 1));
     params.push_back (makeFloat (paramOutputGain, "Output Gain", -24.0f, 12.0f, 0.0f, "dB", 0.1f, 1));
-    // 36-45 Resonance Advanced (per-band fine adjustment; no
-    // editor knobs yet, see PluginProcessor.h). Appended after
-    // Output Gain so the 1-35 order (and the README table) is
-    // unchanged. Bands: 1 = 350 Hz, 2 = 800 Hz, 3 = 1800 Hz,
-    // 4 = 4000 Hz, 5 = 11000 Hz.
+    // 36-45 Resonance Advanced (per-band fine adjustment, exposed
+    // via the editor's ResonanceAdvancedPanel modal and the host
+    // generic editor / automation). Appended after Output Gain so
+    // the 1-35 order (and the README table) is unchanged.
+    // Bands: 1 = 350 Hz, 2 = 800 Hz, 3 = 1800 Hz, 4 = 4000 Hz, 5 = 11000 Hz.
     params.push_back (makeFloat (paramResBand1FreqSemitones, "Res Band 1 Freq Shift", -12.0f, 12.0f, 0.0f, "st", 0.5f, 1));
     params.push_back (makeFloat (paramResBand1ThresholdTrim, "Res Band 1 Threshold Trim", -12.0f, 12.0f, 0.0f, "dB", 0.1f, 1));
     params.push_back (makeFloat (paramResBand2FreqSemitones, "Res Band 2 Freq Shift", -12.0f, 12.0f, 0.0f, "st", 0.5f, 1));
@@ -379,7 +408,7 @@ void SDVoiceAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     bypassDelayFadePos_ = 1.0f;
     bypassDelayFadeLen_ = std::max (1.0f, static_cast<float> (sampleRate * 0.005));
     bypassDelayFading_ = false;
-    monoScratch_.assign (static_cast<size_t> (std::max (1, samplesPerBlock)), 0.0f);
+    monoScratch_.assign (static_cast<size_t> (std::max (4096, samplesPerBlock * 2)), 0.0f);
     // The bypass ring shares the engine's sample-rate-derived
     // capacity (1024 samples at 192 kHz), so the 960-sample
     // bypass delay fits at any rate.
@@ -389,6 +418,8 @@ void SDVoiceAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     bypassWritePos_ = 0;
     inPeakDb.store (-100.0f);
     outPeakDb.store (-100.0f);
+    inPeakHoldDb.store (-100.0f);
+    outPeakHoldDb.store (-100.0f);
     grDb.store (0.0f);
     plosiveGrDb.store (0.0f);
     breathGrDb.store (0.0f);
@@ -397,6 +428,28 @@ void SDVoiceAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     for (auto& g : resBandLevelDb)
         g.store (-120.0f);
     levelerGainDb.store (0.0f);
+    waveFifo.reset();
+    waveSamplesPerCol_ = std::max (1, static_cast<int> (std::round (sampleRate * (2.4 / 163.0))));
+    waveSampleAccum_ = 0;
+    wavePrePeakAccum_ = 0.0f;
+    wavePostPeakAccum_ = 0.0f;
+    waveAudPeakAccum_ = 0.0f;
+}
+
+void SDVoiceAudioProcessor::pushWaveFrame (const WaveFrame& frame) noexcept
+{
+    int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
+    waveFifo.prepareToWrite (1, start1, size1, start2, size2);
+    if (size1 > 0)
+    {
+        waveBuffer[static_cast<size_t> (start1)] = frame;
+        waveFifo.finishedWrite (1);
+    }
+    else if (size2 > 0)
+    {
+        waveBuffer[static_cast<size_t> (start2)] = frame;
+        waveFifo.finishedWrite (1);
+    }
 }
 
 void SDVoiceAudioProcessor::releaseResources() {}
@@ -518,7 +571,9 @@ void SDVoiceAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 inPeak = std::max (inPeak, std::abs (v));
         }
     }
-    inPeakDb.store (inPeak > 0.0f ? 20.0f * std::log10 (inPeak) : -100.0f);
+    const float inPeakDbVal = inPeak > 0.0f ? 20.0f * std::log10 (inPeak) : -100.0f;
+    inPeakDb.store (inPeakDbVal, std::memory_order_relaxed);
+    atomicMax (inPeakHoldDb, inPeakDbVal);
 
     engine.setSettings (buildSettings());
 
@@ -559,18 +614,61 @@ void SDVoiceAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     {
         const float* ptr = buffer.getReadPointer (ch);
         for (int n = 0; n < numSamples; ++n)
-            outPeak = std::max (outPeak, std::abs (ptr[n]));
+        {
+            const float v = ptr[n];
+            if (std::isfinite (v))
+                outPeak = std::max (outPeak, std::abs (v));
+        }
     }
-    outPeakDb.store (outPeak > 0.0f ? 20.0f * std::log10 (outPeak) : -100.0f);
-    grDb.store (engine.getGainReductionDb());
-    plosiveGrDb.store (engine.getPlosiveGrDb());
-    breathGrDb.store (engine.getBreathGrDb());
+    const float outPeakDbVal = outPeak > 0.0f ? 20.0f * std::log10 (outPeak) : -100.0f;
+    outPeakDb.store (outPeakDbVal, std::memory_order_relaxed);
+    atomicMax (outPeakHoldDb, outPeakDbVal);
+    const float curDeessGr = engine.getGainReductionDb();
+    const float curPlosGr = engine.getPlosiveGrDb();
+    const float curBreathGr = engine.getBreathGrDb();
+    grDb.store (curDeessGr, std::memory_order_relaxed);
+    plosiveGrDb.store (curPlosGr, std::memory_order_relaxed);
+    breathGrDb.store (curBreathGr, std::memory_order_relaxed);
+    float maxResGr = 0.0f;
     for (int b = 0; b < 5; ++b)
     {
-        resBandGrDb[static_cast<size_t> (b)].store (engine.getResonanceBandGrDb (b));
-        resBandLevelDb[static_cast<size_t> (b)].store (engine.getResonanceBandLevelDb (b));
+        const float rgr = engine.getResonanceBandGrDb (b);
+        resBandGrDb[static_cast<size_t> (b)].store (rgr, std::memory_order_relaxed);
+        resBandLevelDb[static_cast<size_t> (b)].store (engine.getResonanceBandLevelDb (b), std::memory_order_relaxed);
+        maxResGr = std::max (maxResGr, rgr);
     }
-    levelerGainDb.store (engine.getLevelerGainDb());
+    const float curLevDb = engine.getLevelerGainDb();
+    levelerGainDb.store (curLevDb, std::memory_order_relaxed);
+
+    // Accumulate peaks for the lock-free waveform history monitor.
+    wavePrePeakAccum_ = std::max (wavePrePeakAccum_, inPeak);
+    wavePostPeakAccum_ = std::max (wavePostPeakAccum_, outPeak);
+    const bool deessOn = plainValue (pDeesser) > 0.5f;
+    const bool resOn = plainValue (pResonance) > 0.5f;
+    const bool anyAud = (deessOn && (plainValue (pDeesserListen) > 0.5f || plainValue (pDeesserDelta) > 0.5f))
+                     || (resOn && plainValue (pResonanceDelta) > 0.5f);
+    if (anyAud)
+        waveAudPeakAccum_ = std::max (waveAudPeakAccum_, outPeak);
+    waveSampleAccum_ += numSamples;
+    if (waveSampleAccum_ >= waveSamplesPerCol_)
+    {
+        WaveFrame wf;
+        wf.prePeak = wavePrePeakAccum_;
+        wf.postPeak = wavePostPeakAccum_;
+        wf.deessGr = deessOn ? curDeessGr : 0.0f;
+        wf.resMaxGr = resOn ? maxResGr : 0.0f;
+        wf.pbGr = std::max (plainValue (pPlosive) > 0.5f ? curPlosGr : 0.0f,
+                            plainValue (pBreath) > 0.5f ? curBreathGr : 0.0f);
+        wf.levDb = plainValue (pLeveler) > 0.5f ? curLevDb : 0.0f;
+        wf.auditionAmp = anyAud ? waveAudPeakAccum_ : 0.0f;
+        pushWaveFrame (wf);
+        waveSampleAccum_ -= waveSamplesPerCol_;
+        if (waveSampleAccum_ >= waveSamplesPerCol_)
+            waveSampleAccum_ = 0;
+        wavePrePeakAccum_ = 0.0f;
+        wavePostPeakAccum_ = 0.0f;
+        waveAudPeakAccum_ = 0.0f;
+    }
 }
 
 void SDVoiceAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer,
@@ -659,8 +757,10 @@ void SDVoiceAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
         bypassWritePos_ = (bypassWritePos_ + 1) & ringMask;
     }
     const float peakDbVal = inPeak > 0.0f ? 20.0f * std::log10 (inPeak) : -100.0f;
-    inPeakDb.store (peakDbVal);
-    outPeakDb.store (peakDbVal);
+    inPeakDb.store (peakDbVal, std::memory_order_relaxed);
+    outPeakDb.store (peakDbVal, std::memory_order_relaxed);
+    atomicMax (inPeakHoldDb, peakDbVal);
+    atomicMax (outPeakHoldDb, peakDbVal);
     grDb.store (0.0f);
     plosiveGrDb.store (0.0f);
     breathGrDb.store (0.0f);

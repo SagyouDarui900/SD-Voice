@@ -517,6 +517,8 @@ public:
         std::fill(hpDelayL_.begin(), hpDelayL_.end(), 0.0f);
         std::fill(hpDelayR_.begin(), hpDelayR_.end(), 0.0f);
         limGain_ = 1.0f;
+        deessCoeffsValid_ = false;
+        resCoeffsValid_.fill(false);
         processed_ = false;
         // Start in the mode the current settings select, so the
         // first block does not crossfade from the normal mix
@@ -990,25 +992,31 @@ public:
             xdL *= breathGain;
             xdR *= breathGain;
 
-            // --- De-esser dynamic RBJ Peaking EQ (attenuation) ---
-            // Coefficients follow the GR every sample (one shared
-            // computation for both channels). At 0 dB the filter
-            // runs with identity coefficients, so the output is
-            // bit-identical to the input (see the header comment)
-            // and the Delta residual is exactly 0. Recomputing
-            // every sample (instead of only on a > 1e-4 dB change)
-            // matters: a change-threshold cache would freeze the
-            // coefficients at the last significant GR value and
-            // leave a microscopic gain in the settled tail.
-            // Apply smoothed GR directly so toggling de-esser off
-            // ramps smoothly to 0 dB via grTarget = 0 instead of
-            // flushing filter state abruptly (click-free).
+            // --- De-esser dynamic RBJ Peaking / High-Shelf EQ ---
+            // Cache the last computed GR / mode / Q / w0 exactly
+            // (no epsilon threshold) so std::exp() is skipped while
+            // unchanged, yet reaching 0 dB GR always runs
+            // setIdentity() for bit-identical passthrough.
             const float gainDb = -grDb_;
-            if (settings_.deesserMode == 1)
-                applyHighShelfCoefficients(peak_[0], peak_[1], peakSinW_, peakCosW_, gainDb);
-            else
-                applyPeakCoefficients(peak_[0], peak_[1], peakSinW_, peakCosW_,
-                                      settings_.deesserQ, gainDb);
+            if (!deessCoeffsValid_
+                || gainDb != lastDeessGainDb_
+                || settings_.deesserMode != lastDeessMode_
+                || settings_.deesserQ != lastDeessQ_
+                || peakSinW_ != lastDeessSinW_
+                || peakCosW_ != lastDeessCosW_)
+            {
+                if (settings_.deesserMode == 1)
+                    applyHighShelfCoefficients(peak_[0], peak_[1], peakSinW_, peakCosW_, gainDb);
+                else
+                    applyPeakCoefficients(peak_[0], peak_[1], peakSinW_, peakCosW_,
+                                          settings_.deesserQ, gainDb);
+                lastDeessGainDb_ = gainDb;
+                lastDeessMode_ = settings_.deesserMode;
+                lastDeessQ_ = settings_.deesserQ;
+                lastDeessSinW_ = peakSinW_;
+                lastDeessCosW_ = peakCosW_;
+                deessCoeffsValid_ = true;
+            }
             const float deL = peak_[0].process(xdL);
             const float deR = peak_[1].process(xdR);
 
@@ -1090,9 +1098,21 @@ public:
             for (size_t b = 0; b < kResonanceBandCount; ++b)
             {
                 const float bandGainDb = -resGrDb_[b];
-                applyPeakCoefficientsD(resPeak_[b][0], resPeak_[b][1],
-                                       resSinW_[b], resCosW_[b], resQ,
-                                       bandGainDb);
+                if (!resCoeffsValid_[b]
+                    || bandGainDb != lastResGainDb_[b]
+                    || resQ != lastResQ_[b]
+                    || resSinW_[b] != lastResSinW_[b]
+                    || resCosW_[b] != lastResCosW_[b])
+                {
+                    applyPeakCoefficientsD(resPeak_[b][0], resPeak_[b][1],
+                                           resSinW_[b], resCosW_[b], resQ,
+                                           bandGainDb);
+                    lastResGainDb_[b] = bandGainDb;
+                    lastResQ_[b] = resQ;
+                    lastResSinW_[b] = resSinW_[b];
+                    lastResCosW_[b] = resCosW_[b];
+                    resCoeffsValid_[b] = true;
+                }
                 resL = static_cast<float>(resPeak_[b][0].process(static_cast<double>(resL)));
                 resR = static_cast<float>(resPeak_[b][1].process(static_cast<double>(resR)));
             }
@@ -1273,15 +1293,12 @@ public:
                     auditionFading_ = false;
             }
 
-            // --- Output limiter (review 3.7-(2)) ---
-            // Always on, threshold 0 dBFS, sample-instant attack
-            // (a ~0.1 ms one-pole attack would let single-sample
-            // overshoots through) and a ~100 ms one-pole release
-            // toward 1.0. The gain only ever decreases instantly
-            // (min with the current gain) and recovers slowly. The
-            // multiply is skipped while limGain_ == 1.0f, so
-            // signals at or below 0 dBFS stay bit-identical; the
-            // gain snaps to exactly 1.0 within 1e-6.
+            // --- Output limiter (0 dBFS ceiling, bit-exact <= 0 dBFS) ---
+            // Instant attack on overshoots above 1.0f with ~100 ms
+            // release. While limGain_ < 1.0f (actively limiting),
+            // a C1-continuous soft-knee saturation above 0.90f rounds
+            // off harsh flat-top corners on sustained hot peaks
+            // without introducing latency or altering signals <= 0 dBFS.
             const float peakAbs = std::max(std::abs(outL), std::abs(outR));
             if (peakAbs > 1.0f)
                 limGain_ = std::min(limGain_, 1.0f / peakAbs);
@@ -1295,6 +1312,18 @@ public:
             {
                 outL *= limGain_;
                 outR *= limGain_;
+                auto softKnee = [](float v) noexcept -> float
+                {
+                    constexpr float kKnee = 0.90f;
+                    constexpr float kHead = 1.0f - kKnee;
+                    const float a = std::abs(v);
+                    if (a <= kKnee)
+                        return v;
+                    const float s = kKnee + kHead * std::tanh((a - kKnee) / kHead);
+                    return std::copysign(std::min(s, 1.0f), v);
+                };
+                outL = softKnee(outL);
+                outR = softKnee(outR);
             }
 
             if (!std::isfinite(outL)) outL = 0.0f;
@@ -2145,6 +2174,20 @@ private:
     // 0 dBFS, instant attack, ~100 ms one-pole release.
     float limGain_ = 1.0f;
     float limReleaseCoeff_ = 0.0f;
+    // Exact coefficient cache (avoids redundant std::exp calls
+    // when GR / parameters are unchanged; reaching 0 dB always
+    // executes setIdentity()).
+    bool deessCoeffsValid_ = false;
+    float lastDeessGainDb_ = 0.0f;
+    int lastDeessMode_ = 0;
+    float lastDeessQ_ = 1.75f;
+    double lastDeessSinW_ = 0.0;
+    double lastDeessCosW_ = 1.0;
+    std::array<bool, kResonanceBandCount> resCoeffsValid_ { { false, false, false, false, false } };
+    std::array<float, kResonanceBandCount> lastResGainDb_ { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
+    std::array<float, kResonanceBandCount> lastResQ_ { { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f } };
+    std::array<double, kResonanceBandCount> lastResSinW_ { { 0.0, 0.0, 0.0, 0.0, 0.0 } };
+    std::array<double, kResonanceBandCount> lastResCosW_ { { 1.0, 1.0, 1.0, 1.0, 1.0 } };
     // Audition-mode crossfade state (review 3.2): switching the
     // listen/delta tap crossfades over 5 ms instead of stepping.
     // auditionMode_ is the mode in effect (0 = normal mix,

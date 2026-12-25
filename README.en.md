@@ -7,7 +7,7 @@ A 64-bit VST3 effect plugin that makes manually assembled vocals for otoMAD / YT
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8.0.6 (C++20)
-- **Version**: 0.2.1 (released 2026-12-24)
+- **Version**: 0.2.2 (released 2026-12-25)
 - **License**: AGPLv3 (see LICENSE). JUCE 8 is available under AGPLv3 or a commercial license; v0.2.1 is distributed under AGPLv3. Switching to a commercial license remains a future consideration (see "License").
 
 ## Features
@@ -168,7 +168,7 @@ Install it as follows.
 
 #### Installer (recommended)
 
-1. Download `SD-Voice-v0.2.1-win64-setup.exe` from the Releases page on GitHub and run it.
+1. Download `SD-Voice-v0.2.2-win64-setup.exe` from the Releases page on GitHub and run it.
 2. The installer places `SD-Voice.vst3` in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -178,7 +178,7 @@ Install it as follows.
 
 #### ZIP (manual placement)
 
-1. Download `SD-Voice-v0.2.1-win64-vst3.zip` from the Releases page on GitHub.
+1. Download `SD-Voice-v0.2.2-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Voice.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3

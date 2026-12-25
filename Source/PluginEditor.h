@@ -1,34 +1,27 @@
 #pragma once
 
 #include "PluginProcessor.h"
-#include "ui/SDCommonUI.h"
+#include "ui/SDBgaUI.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <memory>
 
-// Stage-2c editor: all 45 parameters in the 6 spec sections
-// (INPUT, TRANSIENT, DE-ESSER, RESONANCE, TONE & LEVEL, OUTPUT),
-// preset selection and A/B comparison at the top, GR meters in
-// the sidebar (0..-12 dB) plus the leveler's bipolar correction
-// meter (-6..0..+6 dB) in TONE & LEVEL. The 10 Resonance
-// Advanced parameters are reached through the "Resonance
-// Advanced…" button in OUTPUT, which opens an in-editor modal
-// overlay panel (5 bands x centre shift + threshold trim); they
-// are also adjustable from the host generic editor.
-// Y2K fonts (Audiowide / ShareTechMono, embedded as BinaryData)
-// are used for the drawn text, buttons, combo boxes and knob
-// value boxes (audit fix 2026-12-22).
-//
-// Off-section display: sections stay in fixed positions and
-// their controls are dimmed (disabled) while the module is off.
-// This fixed dimming is the default; spec 10 leaves open
-// switching to a collapsed (header-only) form after a
-// visibility check on the real display, so the layout code
-// keeps section positions independent of module state.
-// Resonance Advanced overlay panel (defined in
-// PluginEditor.cpp): the 10 per-band fine-adjustment sliders.
+// Resonance Advanced overlay panel (defined in PluginEditor.cpp).
 class ResonanceAdvancedPanel;
 
+// Y2K / early-2000s BGA / Flash style editor (800 x 520 base,
+// fixed aspect resize 720 x 468 .. 1600 x 1040).
+// - No left sidebar, no card boxes, no dropshadows/gradients,
+//   no withAlpha() on normal fills.
+// - Top bar: orange scanlines, outlined SD-VOICE logo, v0.2.2 tag,
+//   preset box, A/B slots, Copy A>B / B>A button, PDC badge (always
+//   visible), RES ADV. button. (No mockup RUN button.)
+// - Visualizer band: 2.4 s Audacity-style vocal waveform monitor
+//   fed by PluginProcessor's lock-free AbstractFifo, plus a 7-cell
+//   flat-top light honeycomb (5 resonance bands + RES max + Q
+//   trigger) and IN(P)/OUT peak-hold meters with clickable CLIP.
+// - 6 flat modules with black index badges, double orange underlines
+//   and 45-degree double parallel circuit traces / vias.
 class SDVoiceAudioProcessorEditor : public juce::AudioProcessorEditor,
                                     private juce::Timer
 {
@@ -38,50 +31,47 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
 
 private:
     void timerCallback() override;
     void layoutControls (float sc);
     bool updateModuleStates();
+    void updatePdcBadge();
+    void setAdvModalOpen (bool open);
+    void drainWaveFifo();
+    void paintTopBar (juce::Graphics& g, float sc);
+    void paintWaveformMonitor (juce::Graphics& g, float sc);
+    void paintRightViz (juce::Graphics& g, float sc);
+    void paintModules (juce::Graphics& g, float sc);
+    void paintKnobLabels (juce::Graphics& g, float sc);
 
     SDVoiceAudioProcessor& audioProcessor;
-    // Shows tooltips for knobs / buttons with a setTooltip()
-    // (review 2.7-(e)). Constructed with the editor as parent so
-    // it displays over the editor.
     juce::TooltipWindow tooltipWindow;
 
-    struct KnobLookAndFeel : juce::LookAndFeel_V4
+    // Flat BGA Rotary Knob LookAndFeel
+    struct BgaKnobLookAndFeel : juce::LookAndFeel_V4
     {
-        KnobLookAndFeel();
+        BgaKnobLookAndFeel();
 
         void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                float sliderPosProportional, float rotaryStartAngle,
                                float rotaryEndAngle, juce::Slider&) override;
-        // Knob value boxes use the mono Y2K face (SD-EQ pattern).
         juce::Font getLabelFont (juce::Label& label) override;
-        // Text-box layout (review 2.1 / 2.8-(d)): the box is
-        // 64 * sc wide and max(12, 12 * sc) high, centred below
-        // the 44 * sc rotary. The component is 64 * sc wide (see
-        // layoutControls), so the box fits inside it; the size is
-        // computed here from scaleFactor so setTextBoxStyle is
-        // called once (in setupKnob) instead of on every resize.
         juce::Slider::SliderLayout getSliderLayout (juce::Slider& slider) override;
+        void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
+                               float sliderPos, float minSliderPos, float maxSliderPos,
+                               const juce::Slider::SliderStyle, juce::Slider& slider) override;
 
-        // Editor scale factor (set by layoutControls before the
-        // knobs are positioned).
         float scaleFactor = 1.0f;
     };
-    KnobLookAndFeel knobLookAndFeel;
+    BgaKnobLookAndFeel knobLookAndFeel;
 
-    // SD-series button style: white face, mainAccent frame and a
-    // triangle marker in the top-right corner. Module On/Off
-    // toggles use it as state toggles (filled triangle = On);
-    // the A/B slot buttons fill with the accent while active;
-    // the Copy button is a single-action button (SD-Blast RND
-    // pattern, marked with the "singleAction" property).
-    struct ButtonLookAndFeel : juce::LookAndFeel_V4
+    // Flat BGA Button / Toggle / ComboBox LookAndFeel (zero withAlpha fills)
+    struct BgaButtonLookAndFeel : juce::LookAndFeel_V4
     {
-        ButtonLookAndFeel();
+        BgaButtonLookAndFeel();
 
         void drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                bool shouldDrawButtonAsHighlighted,
@@ -93,35 +83,39 @@ private:
         void drawButtonText (juce::Graphics& g, juce::TextButton& button,
                              bool shouldDrawButtonAsHighlighted,
                              bool shouldDrawButtonAsDown) override;
-        // Combo boxes and popup menus (inherited by the editor's
-        // children via the editor LookAndFeel) use the mono Y2K
-        // face (SD-EQ RetroLookAndFeel pattern).
+        void drawComboBox (juce::Graphics& g, int width, int height, bool isButtonDown,
+                           int buttonX, int buttonY, int buttonW, int buttonH,
+                           juce::ComboBox& box) override;
+        void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override;
         juce::Font getComboBoxFont (juce::ComboBox& comboBox) override;
         juce::Font getPopupMenuFont() override;
+        void drawPopupMenuBackground (juce::Graphics& g, int width, int height) override;
+        void drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area,
+                                bool isSeparator, bool isActive, bool isHighlighted,
+                                bool isTicked, bool hasSubMenu,
+                                const juce::String& text,
+                                const juce::String& shortcutKeyText,
+                                const juce::Drawable* icon,
+                                const juce::Colour* textColourToUse) override;
 
-        // Editor scale factors (set by the editor in resized()):
-        // scaleFactor caps the combo-box font at 14 * sc, and
-        // popupScale scales the popup-menu font (review 2.8-(c)).
         float scaleFactor = 1.0f;
         float popupScale = 1.0f;
     };
-    ButtonLookAndFeel buttonLookAndFeel;
+    BgaButtonLookAndFeel buttonLookAndFeel;
 
-    // Y2K typefaces for the editor's own drawn text (paint):
-    // shared single instances (review 2.8-(b)), see the
-    // sharedDisplayTypeface() / sharedMonoTypeface() helpers in
-    // PluginEditor.cpp.
     juce::Font displayFont (float height) const;
     juce::Font monoFont (float height) const;
 
+    // Top bar controls
     juce::ComboBox presetBox;
     juce::ToggleButton abAButton { "A" };
     juce::ToggleButton abBButton { "B" };
-    juce::TextButton abCopyButton { "Copy" };
+    juce::TextButton abCopyButton { "Copy A>B" };
     juce::Label pdcBadge;
-    juce::TextButton resAdvButton { "Resonance Advanced…" };
+    juce::TextButton resAdvButton { "RES ADV." };
     std::unique_ptr<ResonanceAdvancedPanel> resAdvPanel;
 
+    // Module controls
     juce::Slider inputGainKnob;
     juce::ToggleButton monoLowButton;
     juce::Slider monoLowFreqKnob;
@@ -143,6 +137,7 @@ private:
 
     juce::ToggleButton resonanceButton;
     juce::ToggleButton resDeltaButton;
+    juce::TextButton advInlineButton { "ADV. (10)" };
     juce::Slider resLowKnob;
     juce::Slider resMidKnob;
     juce::Slider resHighKnob;
@@ -164,6 +159,7 @@ private:
     juce::Slider mixKnob;
     juce::Slider outputGainKnob;
 
+    // APVTS attachments
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> inputGainAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> monoLowAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> monoLowFreqAttach;
@@ -200,41 +196,55 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> mixAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outputGainAttach;
 
+    // Live meter state
     float inLevelDb = -100.0f;
     float outLevelDb = -100.0f;
-    // OUT clip latch (review 2.6): set to 45 ticks (~1.5 s at
-    // 30 Hz) whenever the raw OUT peak exceeds 0 dBFS.
-    int outClipHoldTicks = 0;
-    // "Copied!" feedback countdown (review 2.7-(g)): 21 ticks
-    // (~700 ms at 30 Hz); the normal Copy text sync is skipped
-    // while this is > 0.
-    int copyFeedbackTicks = 0;
+    float inPeakHold = -100.0f;
+    float outPeakHold = -100.0f;
+    bool outClipped = false;
+
     float grDb = 0.0f;
     float plosiveGrDb = 0.0f;
     float breathGrDb = 0.0f;
-    // Per-band resonance GR (0..4 = 350 / 800 / 1800 / 4000 /
-    // 11000 Hz) and per-band detector levels in dBFS for the
-    // filter-bank level strip.
     std::array<float, 5> resBandGrDb { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    std::array<float, 5> resBandLevelDb { -120.0f, -120.0f, -120.0f, -120.0f, -120.0f };
+    float maxResGrDb = 0.0f;
     float levelerGainDb = 0.0f;
 
-    // Section dimming (module off): header band + control enable
-    // state, refreshed by the timer from the parameter values.
-    bool dimTransient = false;
-    bool dimDeesser = false;
-    bool dimResonance = false;
-    bool dimToneLevel = false;
-    // Leveler on/off (review 1.3 / 2.6): the leveler meter dims
-    // on this alone, not on dimToneLevel (which also covers
-    // Presence).
+    // Summary bar peak-hold readouts
+    float pkDeessGr = 0.0f;
+    float pkResGr = 0.0f;
+    float pkPlosGr = 0.0f;
+    float pkBreathGr = 0.0f;
+
+    // Waveform history ring (2.4 s window, 163 columns)
+    std::array<SDVoiceAudioProcessor::WaveFrame, sd::bga::kWaveCols> waveHistory {};
+    int waveHead = 0;
+    double lastTimerMs = 0.0;
+    double copyFeedbackRemainingMs = 0.0;
+    double silentDurationMs = 0.0;
+    int currentTimerHz = 60;
+
+    // Cached module state
+    bool monoOnState = false;
+    bool plosiveOnState = true;
+    bool breathOnState = true;
+    bool deesserOnState = true;
+    bool resOnState = true;
+    bool presenceOnState = true;
     bool levelerOnState = true;
+    bool dDeltaState = false;
+    bool scListenState = false;
+    bool rDeltaState = false;
+    int auditionMode = 0; // 0=none, 1=SC, 2=D-Delta, 3=R-Delta
+    float lastDeessSens = -1.0f;
+    int lastDeessMode = -1;
+    float lastMonoFreq = -1.0f;
+    float lastResSharp = -1.0f;
     uint32_t lastModuleStateMask = 0xFFFFFFFFu;
 
-    // Cached static honeycomb rosette path (rebuilt in resized()).
-    juce::Path rosetteFillPath;
-    juce::Path rosetteStrokePath;
-    float rosetteStrokeW = 1.4f;
+    // Cached honeycomb cells & clickable rects
+    std::array<sd::bga::HoneycombCellInfo, 7> hexCells {};
+    juce::Rectangle<float> clipBadgeRect;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SDVoiceAudioProcessorEditor)
 };
