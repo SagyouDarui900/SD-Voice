@@ -20,6 +20,7 @@
 
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
+#include "BinaryData.h"
 
 #define CHECK(cond)                                                                         \
     do                                                                                      \
@@ -285,6 +286,189 @@ void testParameterText()
     std::cout << "  [OK] parameter text formatting\n";
 }
 
+void testVersionString()
+{
+    // P1-3: the ProcessorTest target defines JucePlugin_VersionString
+    // from the project VERSION, so the editor badge and the build
+    // cannot drift apart.
+    // NOTE: the expected value below is intentionally hard-coded:
+    // it is the check that the macro matches the release version.
+    // Update it together with the project VERSION in CMakeLists.txt
+    // when the version is raised.
+#ifdef JucePlugin_VersionString
+    const juce::String v = JucePlugin_VersionString;
+    std::cout << "versionString: JucePlugin_VersionString=\"" << v << "\"\n";
+    CHECK (v == "0.2.3");
+    std::cout << "  [OK] JucePlugin_VersionString = " << v << "\n";
+#else
+    std::cerr << "FAILED: JucePlugin_VersionString is not defined\n";
+    std::exit (1);
+#endif
+}
+
+void testStrictCompactParse()
+{
+    // P1-1: sd::bga::tryParseCompactValue (SDBgaUI.h, via
+    // PluginEditor.h). Valid compact entries parse; anything
+    // else fails so the caller can keep the current value.
+    auto ok = [] (const char* text, double expected)
+    {
+        double v = 0.0;
+        if (! sd::bga::tryParseCompactValue (text, v))
+            return false;
+        return std::abs (v - expected) < 1e-9;
+    };
+    auto bad = [] (const char* text)
+    {
+        double v = 0.0;
+        return ! sd::bga::tryParseCompactValue (text, v);
+    };
+    CHECK (ok ("6.5kHz", 6500.0));
+    CHECK (ok ("-6.5kHz", -6500.0));
+    CHECK (ok ("6.5k", 6500.0));
+    CHECK (ok ("6.5 kHz", 6500.0));
+    CHECK (ok ("-12.0dB", -12.0));
+    CHECK (ok ("+2.0st", 2.0));
+    CHECK (ok ("80ms", 80.0));
+    CHECK (ok ("40%", 40.0));
+    CHECK (ok ("1.0Q", 1.0));
+    CHECK (ok ("-12 dbfs", -12.0));
+    CHECK (ok ("0", 0.0));
+    CHECK (ok (".5", 0.5));
+    CHECK (ok ("6500", 6500.0));
+    CHECK (bad ("abc"));
+    CHECK (bad ("--5"));
+    CHECK (bad ("1.2.3"));
+    CHECK (bad (""));
+    CHECK (bad ("   "));
+    CHECK (bad ("6.5kkHz"));
+    CHECK (bad ("1e3"));
+    CHECK (bad ("12abc"));
+    CHECK (bad ("k"));
+    CHECK (bad ("-"));
+    // The lenient wrapper still parses valid input and yields
+    // 0.0 on invalid input (its only previous caller now uses
+    // tryParseCompactValue instead).
+    CHECK (std::abs (sd::bga::parseCompactValue ("6.5kHz") - 6500.0) < 1e-9);
+    CHECK (sd::bga::parseCompactValue ("abc") == 0.0);
+    CHECK (sd::bga::parseCompactValue ("1.2.3") == 0.0);
+    std::cout << "  [OK] strict compact parse (valid / invalid)\n";
+}
+
+void testHostValueFromText()
+{
+    // P1-2: the host generic editor parses through
+    // withValueFromStringFunction, so "6.5k" reaches 6500 Hz
+    // instead of 6.5 clamped to the 3000 Hz minimum. Invalid
+    // input falls back to the parameter default (the host
+    // callback has no current value to keep).
+    SDVoiceAudioProcessor proc;
+    auto* p = proc.getAPVTS().getParameter ("deesser_freq");
+    CHECK (p != nullptr);
+    checkNear (p->convertFrom0to1 (p->getValueForText ("6.5k")), 6500.0f, 1e-3f,
+               "host text 6.5k -> 6500 Hz");
+    checkNear (p->convertFrom0to1 (p->getValueForText ("6.5 kHz")), 6500.0f, 1e-3f,
+               "host text 6.5 kHz -> 6500 Hz");
+    checkNear (p->convertFrom0to1 (p->getValueForText ("-12.0dB")), 3000.0f, 1e-3f,
+               "host text -12dB clamps to 3000 Hz minimum");
+    checkNear (p->convertFrom0to1 (p->getValueForText ("abc")),
+               p->convertFrom0to1 (p->getDefaultValue()), 1e-3f,
+               "host text abc -> parameter default");
+    checkNear (p->convertFrom0to1 (p->getValueForText ("1.2.3")),
+               p->convertFrom0to1 (p->getDefaultValue()), 1e-3f,
+               "host text 1.2.3 -> parameter default");
+    // S-1: the host-side parser is a duplicate of
+    // sd::bga::tryParseCompactValue(), so the same invalid inputs
+    // that testStrictCompactParse() checks on the UI copy are
+    // checked here too, to keep the two copies in sync.
+    const char* invalidInputs[] = { "--5", "", "   ", "6.5kkHz", "1e3", "12abc", "k", "-" };
+    for (const char* text : invalidInputs)
+    {
+        checkNear (p->convertFrom0to1 (p->getValueForText (text)),
+                   p->convertFrom0to1 (p->getDefaultValue()), 1e-3f,
+                   "host text invalid -> parameter default");
+    }
+    std::cout << "  [OK] host value-from-text (k suffix, invalid -> default)\n";
+}
+
+void testShareTechMonoWidths()
+{
+    // S-3 (review §3.1): the §3.1 box widths (clipBadgeRect 34,
+    // tagW 38, drawInlineGrBar valW 28 / 42) were estimates. Check
+    // them against the real Share Tech Mono Regular face at the
+    // heights actually used (fontPx() at sc = 1.0, plus the 0.5 pt
+    // bump from PluginEditor.cpp kShareTechMonoSizeBump), so a
+    // future font or bump change fails here instead of clipping
+    // text on the real machine. Measured widths are printed for
+    // the record; the minimum-size (720x468) layout check on
+    // Windows is still a manual step.
+    // A-2: also check sc = 0.9 (720x468). fontPx() clamps the
+    // height to kMinFont 9.2, so for the 7.5 / 8.0 / 9.2 bases
+    // used here the height stays 9.7 pt from sc = 0.9 to about
+    // 1.15 while the box widths shrink by * sc -- the ratio is
+    // tightest at sc = 0.9, so sc = 1.0 passing does not imply
+    // the minimum size passes. The 9.4 base (version badge) is
+    // the exception: 9.9 pt at sc = 1.0, 9.7 pt at sc = 0.9.
+    juce::Typeface::Ptr typeface = juce::Typeface::createSystemTypefaceFor (
+        BinaryData::ShareTechMonoRegular_ttf, BinaryData::ShareTechMonoRegular_ttfSize);
+    CHECK (typeface != nullptr);
+    auto widthAt = [&] (const char* text, float basePx, float sc)
+    {
+        const float h = sd::bga::fontPx (basePx, sc) + 0.5f;
+        const juce::Font font (juce::FontOptions (typeface).withHeight (h));
+        return font.getStringWidthFloat (text);
+    };
+    const float clipW = widthAt ("CLIP", 8.0f, 1.0f);            // clipBadgeRect, 34 px
+    const float tagW = widthAt ("D-DLT", 8.0f, 1.0f);            // rTag, 38 px (longest tag)
+    const float tagScW = widthAt ("SC", 8.0f, 1.0f);
+    const float scaleW = widthAt ("-40 -20  0 dBFS", 7.5f, 1.0f); // meter scale, 94 px
+    const float grW = widthAt ("-12.0", 9.2f, 1.0f);             // GR bar, valW 28 px
+    const float grUnitW = widthAt ("-12.0 dB", 9.2f, 1.0f);      // GR bar + unit, valW 42 px
+    const float badgeW = widthAt ("v?", 9.4f, 1.0f);             // version badge fallback, 40 px
+    const float badgeVerW = widthAt ("v0.2.3", 9.4f, 1.0f);     // version badge, normal text, 40 px
+    std::cout << "shareTechMono widths (px at sc=1.0): CLIP=" << clipW
+              << ", D-DLT=" << tagW << ", SC=" << tagScW
+              << ", scale=" << scaleW << ", GR=" << grW
+              << ", GR+dB=" << grUnitW << ", badge=" << badgeW
+              << ", badge v0.2.3=" << badgeVerW << "\n";
+    CHECK (clipW <= 34.0f);
+    CHECK (tagW <= 38.0f);
+    CHECK (tagScW <= 38.0f);
+    CHECK (scaleW <= 94.0f);
+    CHECK (grW <= 28.0f);
+    CHECK (grUnitW <= 42.0f);
+    CHECK (badgeW <= 40.0f);
+    CHECK (badgeVerW <= 40.0f);
+    // sc = 0.9 (720x468): the heights are unchanged at 9.7 pt
+    // (fontPx clamp) except the 9.4-base badge (9.9 pt at sc =
+    // 1.0, 9.7 pt at sc = 0.9), so the widths are the same as
+    // at sc = 1.0 while each box is 0.9x as wide. Tightest case is the GR
+    // value with unit: "-12.0 dB" is 37.18 px against a
+    // 42 * 0.9 = 37.8 px box, a margin of only 0.62 px.
+    const float clipW09 = widthAt ("CLIP", 8.0f, 0.9f);
+    const float tagW09 = widthAt ("D-DLT", 8.0f, 0.9f);
+    const float tagScW09 = widthAt ("SC", 8.0f, 0.9f);
+    const float scaleW09 = widthAt ("-40 -20  0 dBFS", 7.5f, 0.9f);
+    const float grW09 = widthAt ("-12.0", 9.2f, 0.9f);
+    const float grUnitW09 = widthAt ("-12.0 dB", 9.2f, 0.9f);
+    const float badgeW09 = widthAt ("v?", 9.4f, 0.9f);
+    const float badgeVerW09 = widthAt ("v0.2.3", 9.4f, 0.9f);
+    std::cout << "shareTechMono widths (px at sc=0.9): CLIP=" << clipW09
+              << ", D-DLT=" << tagW09 << ", SC=" << tagScW09
+              << ", scale=" << scaleW09 << ", GR=" << grW09
+              << ", GR+dB=" << grUnitW09 << " (box 37.8, margin 0.62)"
+              << ", badge=" << badgeW09 << ", badge v0.2.3=" << badgeVerW09 << "\n";
+    CHECK (clipW09 <= 34.0f * 0.9f);
+    CHECK (tagW09 <= 38.0f * 0.9f);
+    CHECK (tagScW09 <= 38.0f * 0.9f);
+    CHECK (scaleW09 <= 94.0f * 0.9f);
+    CHECK (grW09 <= 28.0f * 0.9f);
+    CHECK (grUnitW09 <= 42.0f * 0.9f);
+    CHECK (badgeW09 <= 40.0f * 0.9f);
+    CHECK (badgeVerW09 <= 40.0f * 0.9f);
+    std::cout << "  [OK] Share Tech Mono widths fit §3.1 boxes\n";
+}
+
 void testPresetApply()
 {
     SDVoiceAudioProcessor proc;
@@ -338,6 +522,63 @@ void testStateSaveRestore()
     checkNear (getPlain (proc2, "deesser_sensitivity"), 77.0f, 1e-3f,
                "Custom guard: sensitivity kept after setCurrentProgram(0)");
     std::cout << "  [OK] state save/restore + Custom guard\n";
+}
+
+void testDuplicateABSlotHoldersRemoved()
+{
+    // P2-2: a damaged state tree with two ABSlotA / two ABSlotB
+    // holders must load cleanly; setStateInformation removes
+    // every holder of each name, not just the first.
+    SDVoiceAudioProcessor proc;
+    proc.prepareToPlay (kSampleRate, 512);
+    setParam (proc, "deesser_sensitivity", 33.0f);
+    proc.selectABSlot (1); // seeds B with Default, stores A (33)
+    setParam (proc, "deesser_sensitivity", 77.0f); // B value
+
+    juce::MemoryBlock state;
+    proc.getStateInformation (state);
+
+    juce::MemoryInputStream in (state.getData(), static_cast<size_t> (state.getSize()), false);
+    auto tree = juce::ValueTree::readFromStream (in);
+    CHECK (tree.isValid());
+    auto countHolders = [] (const juce::ValueTree& t, const char* name)
+    {
+        int n = 0;
+        for (int i = 0; i < t.getNumChildren(); ++i)
+            if (t.getChild (i).hasType (name))
+                ++n;
+        return n;
+    };
+    CHECK (countHolders (tree, "ABSlotA") == 1);
+    CHECK (countHolders (tree, "ABSlotB") == 1);
+    tree.appendChild (tree.getChildWithName ("ABSlotA").createCopy(), nullptr);
+    tree.appendChild (tree.getChildWithName ("ABSlotB").createCopy(), nullptr);
+    CHECK (countHolders (tree, "ABSlotA") == 2);
+    CHECK (countHolders (tree, "ABSlotB") == 2);
+
+    juce::MemoryBlock dupState;
+    {
+        juce::MemoryOutputStream out (dupState, true);
+        tree.writeToStream (out);
+    }
+
+    SDVoiceAudioProcessor proc2;
+    proc2.prepareToPlay (kSampleRate, 512);
+    proc2.setStateInformation (dupState.getData(), static_cast<int> (dupState.getSize()));
+    checkNear (getPlain (proc2, "deesser_sensitivity"), 77.0f, 1e-3f,
+               "duplicate-holder state restores sensitivity");
+
+    // Re-saving must show exactly one holder of each name: any
+    // leftover duplicate would survive in the APVTS state and be
+    // written out again alongside the fresh slot.
+    juce::MemoryBlock state2;
+    proc2.getStateInformation (state2);
+    juce::MemoryInputStream in2 (state2.getData(), static_cast<size_t> (state2.getSize()), false);
+    auto tree2 = juce::ValueTree::readFromStream (in2);
+    CHECK (tree2.isValid());
+    CHECK (countHolders (tree2, "ABSlotA") == 1);
+    CHECK (countHolders (tree2, "ABSlotB") == 1);
+    std::cout << "  [OK] duplicate ABSlot holders removed on restore\n";
 }
 
 void testBypass()
@@ -1588,8 +1829,13 @@ int main()
     testLatency();
     testLatency192k();
     testParameterText();
+    testVersionString();
+    testStrictCompactParse();
+    testHostValueFromText();
+    testShareTechMonoWidths();
     testPresetApply();
     testStateSaveRestore();
+    testDuplicateABSlotHoldersRemoved();
     testBypass();
     testBypassTransition();
     testTransientWiring();

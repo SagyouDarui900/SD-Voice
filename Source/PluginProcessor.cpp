@@ -55,6 +55,95 @@ using FloatAttr = juce::AudioParameterFloatAttributes;
 using ChoiceAttr = juce::AudioParameterChoiceAttributes;
 using BoolAttr = juce::AudioParameterBoolAttributes;
 
+// Strict compact-value parsing for host generic-editor text entry
+// (review P1-2): "6.5k" / "6.5 kHz" -> 6500, "-12.0dB" -> -12.
+// This intentionally duplicates sd::bga::tryParseCompactValue
+// (Source/ui/SDBgaUI.h) instead of including that GUI header:
+// VoiceEngine.h must stay std-only / JUCE-free, and the processor
+// must not gain a direct dependency on the editor UI header.
+// Keep the two in sync; the sync is covered by tests, not by
+// sharing code -- testHostValueFromText() in Tests/ProcessorTest.cpp
+// checks this copy with the same invalid inputs as
+// testStrictCompactParse() checks sd::bga::tryParseCompactValue().
+// No noexcept: trim()/toLowerCase()/substring() allocate via
+// juce::String, and noexcept would turn an allocation failure into
+// std::terminate instead of letting the exception propagate to a
+// caller that already allocates (the host text callback runs
+// through JUCE text paths).
+bool tryParseCompactValue (const juce::String& raw, double& outValue)
+{
+    juce::String s = raw.trim().toLowerCase();
+
+    // Strip at most one trailing unit suffix (longest first).
+    static const char* kUnits[] = { "dbfs", "db", "hz", "ms", "st", "q", "%" };
+    for (const char* u : kUnits)
+    {
+        const juce::String unit (u);
+        if (s.endsWith (unit))
+        {
+            s = s.dropLastCharacters (unit.length()).trim();
+            break;
+        }
+    }
+
+    // At most one trailing 'k' / 'K' multiplier (1000x).
+    double mult = 1.0;
+    if (s.endsWithChar ('k'))
+    {
+        mult = 1000.0;
+        s = s.dropLastCharacters (1).trim();
+        if (s.endsWithChar ('k'))
+            return false;
+    }
+
+    // At most one leading sign; a second sign fails the digit
+    // check below.
+    double sign = 1.0;
+    if (s.startsWithChar ('+') || s.startsWithChar ('-'))
+    {
+        sign = s.startsWithChar ('-') ? -1.0 : 1.0;
+        s = s.substring (1);
+    }
+
+    // The rest must be digits with at most one decimal point,
+    // containing at least one digit.
+    bool seenDigit = false;
+    bool seenDot = false;
+    for (const char* p = s.toRawUTF8(); *p != '\0'; ++p)
+    {
+        if (*p >= '0' && *p <= '9')
+        {
+            seenDigit = true;
+            continue;
+        }
+        if (*p == '.' && ! seenDot)
+        {
+            seenDot = true;
+            continue;
+        }
+        return false;
+    }
+    if (! seenDigit)
+        return false;
+
+    const double v = sign * s.getDoubleValue() * mult;
+    if (! std::isfinite (v))
+        return false;
+    outValue = v;
+    return true;
+}
+
+// Host text entry has no access to the parameter's current value,
+// so an invalid entry cannot "keep the current value" the way the
+// editor knob does. It falls back to the parameter default instead:
+// deterministic, always in range, and never the old silent 0 /
+// range-minimum rewrite (review P1-1).
+float valueFromCompactText (const juce::String& text, float defaultValue)
+{
+    double v = 0.0;
+    return tryParseCompactValue (text, v) ? static_cast<float> (v) : defaultValue;
+}
+
 // Float parameter with a range interval and a fixed-decimal text
 // format. Without an interval JUCE derives the display precision
 // from the range and prints values like "6500.0000000 Hz", which
@@ -63,9 +152,11 @@ using BoolAttr = juce::AudioParameterBoolAttributes;
 // the decimals (0 for Hz/ms, 1 for dB/%) in both the host display
 // and the editor text boxes (SliderAttachment uses the
 // parameter's getText), and appends the unit (review 2.3):
-// "6500 Hz", "-24.0 dB", "30.0 %". Keyboard entry still parses:
-// the default getValueForText is text.getFloatValue(), which
-// reads the leading number and ignores the unit suffix.
+// "6500 Hz", "-24.0 dB", "30.0 %". Keyboard entry parses through
+// valueFromCompactText (review P1-2), so "6.5k" / "6.5 kHz"
+// reach 6500 Hz instead of being read as 6.5 and clamped to the
+// 3000 Hz range minimum; invalid input falls back to the
+// parameter default.
 std::unique_ptr<juce::AudioParameterFloat> makeFloat(
     const juce::String& id, const juce::String& name,
     float minV, float maxV, float defV, const juce::String& label,
@@ -75,6 +166,11 @@ std::unique_ptr<juce::AudioParameterFloat> makeFloat(
         juce::ParameterID { id, 1 }, name,
         juce::NormalisableRange<float> { minV, maxV, interval }, defV,
         FloatAttr().withLabel (label)
+            .withValueFromStringFunction (
+                [defV] (const juce::String& text)
+                {
+                    return valueFromCompactText (text, defV);
+                })
             .withStringFromValueFunction (
                 [decimals, label] (float v, int)
                 {
@@ -1297,9 +1393,13 @@ void SDVoiceAudioProcessor::setStateInformation (const void* data, int sizeInByt
             sanitizeStateTree (restoredB);
         }
     }
-    if (auto holder = state.getChildWithName ("ABSlotA"); holder.isValid())
+    // Remove every holder of each name (a damaged state tree can
+    // contain duplicates; `if` would remove only the first).
+    for (auto holder = state.getChildWithName ("ABSlotA"); holder.isValid();
+         holder = state.getChildWithName ("ABSlotA"))
         state.removeChild (holder, nullptr);
-    if (auto holder = state.getChildWithName ("ABSlotB"); holder.isValid())
+    for (auto holder = state.getChildWithName ("ABSlotB"); holder.isValid();
+         holder = state.getChildWithName ("ABSlotB"))
         state.removeChild (holder, nullptr);
     state.removeProperty ("presetIndex", nullptr);
     state.removeProperty ("schemaVersion", nullptr);

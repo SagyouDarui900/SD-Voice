@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include <cmath>
+#include <vector>
 
 namespace
 {
@@ -10,16 +12,31 @@ juce::Typeface::Ptr sharedDisplayTypeface()
     return t;
 }
 
+// Share Tech Mono (Regular only) embedded as BinaryData (review §2,
+// plan B). The previous bold came from the OS default fonts, which is
+// why the UI looked heavy-handed; the embedded face is the intended
+// Y2K look. Regular has no bold weight, so heights are raised by
+// 0.5 pt to keep small labels legible (revisit on the real machine;
+// plan A would swap the face instead).
+constexpr float kShareTechMonoSizeBump = 0.5f;
+
+juce::Typeface::Ptr sharedMonoTypeface()
+{
+    static juce::Typeface::Ptr t = juce::Typeface::createSystemTypefaceFor (
+        BinaryData::ShareTechMonoRegular_ttf, BinaryData::ShareTechMonoRegular_ttfSize);
+    return t;
+}
+
 juce::Font makeMonoBold (float height)
 {
-    return juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(),
-                                          height, juce::Font::bold));
+    return juce::Font (juce::FontOptions (sharedMonoTypeface())
+        .withHeight (height + kShareTechMonoSizeBump));
 }
 
 juce::Font makeUiBold (float height)
 {
-    return juce::Font (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(),
-                                          height, juce::Font::bold));
+    return juce::Font (juce::FontOptions (sharedMonoTypeface())
+        .withHeight (height + kShareTechMonoSizeBump));
 }
 
 sd::bga::ValueFormat knobValueFormat (const juce::String& paramId) noexcept
@@ -78,9 +95,12 @@ attachKnob (juce::AudioProcessorValueTreeState& apvts, const juce::String& param
         {
             return sd::bga::formatCompactValue (v, fmt);
         };
-        knob.valueFromTextFunction = [] (const juce::String& text)
+        knob.valueFromTextFunction = [&knob] (const juce::String& text)
         {
-            return sd::bga::parseCompactValue (text);
+            double v = 0.0;
+            if (sd::bga::tryParseCompactValue (text, v))
+                return v;
+            return knob.getValue(); // invalid entry keeps the current value
         };
         knob.updateText();
     }
@@ -536,22 +556,27 @@ public:
         setupFlatButton (resetButton);
         resetButton.onClick = [this]
         {
+            // One gesture block for the whole reset (review P2-1):
+            // same procedure as applyParamsInOneGesture() in
+            // PluginProcessor.cpp, so the host records a single
+            // Undo step instead of up to 10.
+            std::vector<juce::RangedAudioParameter*> changed;
             for (int b = 0; b < 5; ++b)
             {
                 auto& row = rows[static_cast<size_t> (b)];
                 if (auto* pf = apvts.getParameter (row.freqSlider.getComponentID()))
-                {
-                    pf->beginChangeGesture();
-                    pf->setValueNotifyingHost (pf->getDefaultValue());
-                    pf->endChangeGesture();
-                }
+                    if (std::abs (pf->getValue() - pf->getDefaultValue()) > 1e-7f)
+                        changed.push_back (pf);
                 if (auto* pt = apvts.getParameter (row.trimSlider.getComponentID()))
-                {
-                    pt->beginChangeGesture();
-                    pt->setValueNotifyingHost (pt->getDefaultValue());
-                    pt->endChangeGesture();
-                }
+                    if (std::abs (pt->getValue() - pt->getDefaultValue()) > 1e-7f)
+                        changed.push_back (pt);
             }
+            for (auto* p : changed)
+                p->beginChangeGesture();
+            for (auto* p : changed)
+                p->setValueNotifyingHost (p->getDefaultValue());
+            for (auto* p : changed)
+                p->endChangeGesture();
             repaint();
         };
         addAndMakeVisible (resetButton);
@@ -638,7 +663,7 @@ public:
             g.drawText (effText, juce::Rectangle<float> (hdrX + 4.0f * sc, ry + 26.0f * sc, 184.0f * sc, 14.0f * sc),
                         juce::Justification::centredLeft, false);
 
-            g.setColour (p.textMuted);
+            g.setColour (p.textSub);
             g.setFont (microF);
             g.drawText (row.groupNote, juce::Rectangle<float> (hdrX + 4.0f * sc, ry + 42.0f * sc, 184.0f * sc, 14.0f * sc),
                         juce::Justification::centredLeft, false);
@@ -668,7 +693,7 @@ public:
         // Footer
         g.setColour (p.lineMuted);
         g.fillRect (hdrX, h - 32.0f * sc, hdrW, 1.0f);
-        g.setColour (p.textMuted);
+        g.setColour (p.textSub);
         g.setFont (microF);
         g.drawText ("BASE CENTERS: 350 / 800 / 1800 / 4000 / 11000 Hz (800 = min(Low,Mid), 4k = min(Mid,High))",
                     juce::Rectangle<float> (hdrX, h - 28.0f * sc, hdrW * 0.65f, 18.0f * sc),
@@ -1388,7 +1413,16 @@ void SDVoiceAudioProcessorEditor::paintTopBar (juce::Graphics& g, float sc)
     // Left: Outlined bold logo "SD-VOICE"
     drawOutlinedLogo (g, 12.0f * sc, 9.0f * sc, sc);
 
-    // Version badge "v0.2.2"
+    // Version badge (single source: JucePlugin_VersionString,
+    // defined from the project VERSION by CMake/JUCE).
+    // Fallback when the macro is missing: show "v?" rather than a
+    // hard-coded version, so a stale version string can never be
+    // displayed after the project VERSION is raised.
+#ifdef JucePlugin_VersionString
+    const juce::String versionText = "v" + juce::String (JucePlugin_VersionString);
+#else
+    const juce::String versionText = "v?";
+#endif
     const float vx = 148.0f * sc;
     const float vy = 13.0f * sc;
     const float vw = 40.0f * sc;
@@ -1397,7 +1431,7 @@ void SDVoiceAudioProcessorEditor::paintTopBar (juce::Graphics& g, float sc)
     g.fillRect (vx, vy, vw, vh);
     g.setColour (p.bgBase);
     g.setFont (monoFont (sd::bga::fontPx (9.4f, sc)));
-    g.drawText ("v0.2.2", juce::Rectangle<float> (vx, vy, vw, vh),
+    g.drawText (versionText, juce::Rectangle<float> (vx, vy, vw, vh),
                 juce::Justification::centred, false);
 }
 
@@ -1641,7 +1675,7 @@ void SDVoiceAudioProcessorEditor::paintWaveformMonitor (juce::Graphics& g, float
     float cx = x + 6.0f * sc;
     for (const auto& c : chips)
     {
-        g.setColour (p.textMuted);
+        g.setColour (p.textSub);
         const float lw = juce::GlyphArrangement::getStringWidth (sumFont, c.lbl) + 3.0f * sc;
         g.drawText (c.lbl, juce::Rectangle<float> (cx, sumY, lw, sumH),
                     juce::Justification::centredLeft, false);
@@ -1719,12 +1753,12 @@ void SDVoiceAudioProcessorEditor::paintRightViz (juce::Graphics& g, float sc)
     drawIoRow (iy + 21.0f * sc, "OUT", outLevelDb, outPeakHold, true);
 
     // Scale + clickable CLIP badge
-    g.setColour (p.textMuted);
+    g.setColour (p.textSub);
     g.setFont (monoFont (sd::bga::fontPx (7.5f, sc)));
     g.drawText ("-40 -20  0 dBFS", juce::Rectangle<float> (ox, iy + 35.0f * sc, ow - 44.0f * sc, 13.0f * sc),
                 juce::Justification::centredLeft, false);
 
-    clipBadgeRect = { ox + ow - 44.0f * sc, iy + 35.0f * sc, 30.0f * sc, 13.0f * sc };
+    clipBadgeRect = { ox + ow - 44.0f * sc, iy + 35.0f * sc, 34.0f * sc, 13.0f * sc };
     g.setColour (outClipped ? p.inkBlack : p.dimBg);
     g.fillRect (clipBadgeRect);
     g.setColour (outClipped ? p.inkBlack : p.lineMuted);
@@ -1763,15 +1797,15 @@ void SDVoiceAudioProcessorEditor::paintModules (juce::Graphics& g, float sc)
                                sc, "02", "TRANSIENT", idxFont, titleFont, "PLOS / BRTH");
     drawInlineGrBar (g, (sd::bga::kMod02X + 40.0f) * sc, (sd::bga::kMod02Y + 32.0f) * sc,
                      28.0f * sc, 7.0f * sc, plosiveOnState ? plosiveGrDb : 0.0f,
-                     plosiveOnState ? p.accentPb : p.lineMuted, sc, monoSm, 24.0f * sc, false);
+                     plosiveOnState ? p.accentPb : p.lineMuted, sc, monoSm, 28.0f * sc, false);
     drawInlineGrBar (g, (sd::bga::kMod02X + 142.0f) * sc, (sd::bga::kMod02Y + 32.0f) * sc,
                      28.0f * sc, 7.0f * sc, breathOnState ? breathGrDb : 0.0f,
-                     breathOnState ? p.accentPb : p.lineMuted, sc, monoSm, 24.0f * sc, false);
+                     breathOnState ? p.accentPb : p.lineMuted, sc, monoSm, 28.0f * sc, false);
 
     // [03] DE-ESSER + header wide GR bar + right-side readout & rings
     sd::bga::drawModuleHeader (g, sd::bga::kMod03X * sc, sd::bga::kMod03Y * sc, sd::bga::kMod03W * sc,
                                sc, "03", "DE-ESSER", idxFont, titleFont);
-    g.setColour (deesserOnState ? p.textMuted : p.lineMuted);
+    g.setColour (deesserOnState ? p.textSub : p.lineMuted);
     g.setFont (microFont);
     g.drawText ("GR", juce::Rectangle<float> ((sd::bga::kMod03X + 230.0f) * sc,
                                               sd::bga::kMod03Y * sc, 18.0f * sc, 18.0f * sc),
@@ -1874,7 +1908,7 @@ void SDVoiceAudioProcessorEditor::paintModules (juce::Graphics& g, float sc)
                             : (auditionMode == 2) ? "SIG: DE-ESS CUT"
                             : (auditionMode == 3) ? "SIG: RES CUT"
                             : "SIG: MAIN CHAIN";
-    const float tagW = 34.0f * sc;
+    const float tagW = 38.0f * sc;
     const float tagH = 15.0f * sc;
     const float tagX = (sd::bga::kMod06X + sd::bga::kMod06W) * sc - tagW;
     const float tagY = (sd::bga::kMod06Y + 2.0f) * sc;

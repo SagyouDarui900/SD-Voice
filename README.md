@@ -7,7 +7,7 @@
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8.0.6 (C++20)
-- **バージョン**: 0.2.2（2026-12-25 リリース）
+- **バージョン**: 0.2.3（2026-12-30 リリース）
 - **ライセンス**: AGPLv3（`LICENSE` を参照）。JUCE 8 は AGPLv3 / 商用ライセンスの二択です。v0.2.1 は AGPLv3 のまま配布します。商用ライセンスへの変更は今後の検討事項です（「ライセンス」を参照）。
 
 ## 主な機能
@@ -168,7 +168,7 @@
 
 #### インストーラー版（推奨）
 
-1. GitHub の Releases ページから `SD-Voice-v0.2.2-win64-setup.exe` をダウンロードして実行します。
+1. GitHub の Releases ページから `SD-Voice-v0.2.3-win64-setup.exe` をダウンロードして実行します。
 2. インストーラーが `SD-Voice.vst3` を次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3
@@ -178,7 +178,7 @@
 
 #### ZIP 版（手動配置）
 
-1. GitHub の Releases ページから `SD-Voice-v0.2.2-win64-vst3.zip` をダウンロードします。
+1. GitHub の Releases ページから `SD-Voice-v0.2.3-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Voice.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Voice.vst3

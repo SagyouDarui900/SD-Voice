@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.3 (2026-12-30)
+
+フォント適用の修正、数値入力の厳密化、ホスト側の k 接尾辞対応、バージョンバッジの単一ソース化、RESET ALL の一括ジェスチャ化、ABSlot 重複除去。
+
+- **フォント適用（案B）**: `ShareTechMono-Regular.ttf`（BinaryData に埋め込み済み）を `sharedMonoTypeface()` で静的キャッシュし、`makeMonoBold()` / `makeUiBold()` が OS 標準フォントのボールド指定ではなく埋め込みフォントを使うようにした。Regular ウェイトのみのため高さを +0.5pt 上げている。SD-VOICE ロゴと A/B の A/B は Audiowide のまま。`clipBadgeRect` を 30→34px、`rTag` を 34→38px、`drawInlineGrBar()` の `valW` を 24→28px に広げ、白背景上の補助ラベル 5 箇所を `textMuted`（#999999）から `textSub`（#5A5A5A）へ変えた。実測幅は `testShareTechMonoWidths()` で確認する（最小 720×468 での見切れ・重なりは実機確認の対象）。
+- **数値入力の厳密化**: `tryParseCompactValue()` を追加し、`"abc"`・`"--5"`・`"1.2.3"`・空文字などの不正入力ではノブの現在値を維持するようにした（従来は 0.0 として解釈され範囲下限に書き換わっていた）。`"6.5kHz"` → 6500、`"-12.0dB"` → -12、`"+2.0st"` → 2 は従来どおり反映される。
+- **ホスト側の k 接尾辞対応**: `makeFloat()` に `withValueFromStringFunction` を追加し、DAW の汎用エディタで `"6.5k"` / `"6.5 kHz"` と入力すると 6500Hz になるようにした（従来は 6.5 として解釈され下限 3000Hz にクランプされていた）。不正入力時はパラメータ既定値を返す。パーサーは `PluginProcessor.cpp` 内の無名名前空間ヘルパーに置き、`VoiceEngine.h` は std-only・JUCE 非依存のまま変更していない。
+- **バージョンバッジの単一ソース化**: トップバーの `"v0.2.2"` 直書きを `JucePlugin_VersionString` 参照に変え、`ProcessorTest` ターゲットにも同定義を追加した。マクロ未定義時のフォールバックは版数を主張しない `"v?"` である。
+- **RESET ALL の一括ジェスチャ化**: `Resonance Advanced` の RESET ALL が 5 帯×2 パラメータを個別ジェスチャでリセットしていたのを、変更対象を先に集めて begin→set→end を一括で行う形に変えた（ホストの Undo 履歴に最大 10 ステップではなく 1 ステップだけ記録される）。
+- **ABSlot 重複除去**: `setStateInformation()` の ABSlotA / ABSlotB 除去を全件削除にした（破損した状態ツリーで同名ノードが複数ある場合にも残らない）。
+- **テスト追加**: `Tests/ProcessorTest.cpp` にバージョンバッジ、厳密パース、ホスト側の値入力、ABSlot 重複ホルダー除去、Share Tech Mono の実測幅の確認を追加した。
+
 ## v0.2.2 (2026-12-25)
 
 UI 全面刷新（Y2K / 2000 年代前半 BGA / Flash 風デザイン）、ロックフリー波形モニター、スレッド安全性・DSP 最適化。

@@ -162,26 +162,93 @@ inline juce::String formatCompactValue (double value, ValueFormat fmt)
     return juce::String (value, 1);
 }
 
-inline double parseCompactValue (const juce::String& raw)
+// Strict compact-value parsing (review P1-1). This intentionally
+// duplicates the host-side copy in Source/PluginProcessor.cpp
+// (anonymous namespace): the processor must not gain a direct
+// dependency on this GUI header. Keep the two in sync; the sync is
+// covered by tests, not by sharing code -- testStrictCompactParse()
+// in Tests/ProcessorTest.cpp checks this copy and
+// testHostValueFromText() checks the host-side copy with the same
+// invalid inputs.
+// No noexcept: trim()/toLowerCase()/substring() allocate via
+// juce::String, and noexcept would turn an allocation failure into
+// std::terminate instead of letting the exception propagate to a
+// caller that already allocates (the editor knob entry and the
+// host text callback both run through JUCE text paths).
+inline bool tryParseCompactValue (const juce::String& raw, double& outValue)
 {
     juce::String s = raw.trim().toLowerCase();
-    // Strip common units (order matters: longer suffixes first).
-    s = s.replace ("dbfs", "");
-    s = s.replace ("db", "");
-    s = s.replace ("hz", "");
-    s = s.replace ("ms", "");
-    s = s.replace ("st", "");
-    s = s.replace ("q", "");
-    s = s.replace ("%", "");
-    s = s.trim();
 
+    // Strip at most one trailing unit suffix (longest first, so
+    // "dbfs" is removed as one unit and not as "db" + "fs").
+    static const char* kUnits[] = { "dbfs", "db", "hz", "ms", "st", "q", "%" };
+    for (const char* u : kUnits)
+    {
+        const juce::String unit (u);
+        if (s.endsWith (unit))
+        {
+            s = s.dropLastCharacters (unit.length()).trim();
+            break;
+        }
+    }
+
+    // At most one trailing 'k' / 'K' multiplier (1000x).
     double mult = 1.0;
     if (s.endsWithChar ('k'))
     {
         mult = 1000.0;
         s = s.dropLastCharacters (1).trim();
+        if (s.endsWithChar ('k'))
+            return false;
     }
-    return s.getDoubleValue() * mult;
+
+    // At most one leading sign; a second sign fails the digit
+    // check below.
+    double sign = 1.0;
+    if (s.startsWithChar ('+') || s.startsWithChar ('-'))
+    {
+        sign = s.startsWithChar ('-') ? -1.0 : 1.0;
+        s = s.substring (1);
+    }
+
+    // The rest must be digits with at most one decimal point,
+    // containing at least one digit. No exponents, commas,
+    // spaces or other characters are accepted.
+    bool seenDigit = false;
+    bool seenDot = false;
+    for (const char* p = s.toRawUTF8(); *p != '\0'; ++p)
+    {
+        if (*p >= '0' && *p <= '9')
+        {
+            seenDigit = true;
+            continue;
+        }
+        if (*p == '.' && ! seenDot)
+        {
+            seenDot = true;
+            continue;
+        }
+        return false;
+    }
+    if (! seenDigit)
+        return false;
+
+    const double v = sign * s.getDoubleValue() * mult;
+    if (! std::isfinite (v))
+        return false;
+    outValue = v;
+    return true;
+}
+
+inline double parseCompactValue (const juce::String& raw)
+{
+    // Lenient wrapper kept for callers that want 0.0 on invalid
+    // input. The editor knob entry uses tryParseCompactValue()
+    // instead, so an invalid entry keeps the current value
+    // (review P1-1). Note this wrapper is now strict too:
+    // "1.2.3" used to read as 1.2 and now yields 0.0.
+    double v = 0.0;
+    return tryParseCompactValue (raw, v) ? v : 0.0;
 }
 
 // ---------------------------------------------------------------------------
