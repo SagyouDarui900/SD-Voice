@@ -1017,8 +1017,8 @@ public:
                 lastDeessCosW_ = peakCosW_;
                 deessCoeffsValid_ = true;
             }
-            const float deL = peak_[0].process(xdL);
-            const float deR = peak_[1].process(xdR);
+            const float deL = (gainDb == 0.0f) ? xdL : peak_[0].process(xdL);
+            const float deR = (gainDb == 0.0f) ? xdR : peak_[1].process(xdR);
 
             // --- Detector bank B + 5-band resonance suppression ---
             // Detection runs on the de-esser output: detecting on
@@ -1091,18 +1091,22 @@ public:
 
             // 5 serial dynamic peaking filters, double precision
             // (review 3.5-(3)). At 0 dB GR each band runs identity
-            // coefficients, so the serial chain stays bit-identical.
+            // coefficients, so skip process() for bit-identical passthrough.
+            // Recompute exp() coefficients only when GR moves by >= 0.005 dB
+            // (or hits exact 0.0 dB so identity is always restored).
             float resL = deL;
             float resR = deR;
             const float resQ = settings_.resonanceSharpness;
             for (size_t b = 0; b < kResonanceBandCount; ++b)
             {
                 const float bandGainDb = -resGrDb_[b];
-                if (!resCoeffsValid_[b]
-                    || bandGainDb != lastResGainDb_[b]
+                const bool needCoeff = !resCoeffsValid_[b]
                     || resQ != lastResQ_[b]
                     || resSinW_[b] != lastResSinW_[b]
-                    || resCosW_[b] != lastResCosW_[b])
+                    || resCosW_[b] != lastResCosW_[b]
+                    || (bandGainDb == 0.0f && lastResGainDb_[b] != 0.0f)
+                    || std::abs(bandGainDb - lastResGainDb_[b]) >= 0.005f;
+                if (needCoeff)
                 {
                     applyPeakCoefficientsD(resPeak_[b][0], resPeak_[b][1],
                                            resSinW_[b], resCosW_[b], resQ,
@@ -1113,8 +1117,11 @@ public:
                     lastResCosW_[b] = resCosW_[b];
                     resCoeffsValid_[b] = true;
                 }
-                resL = static_cast<float>(resPeak_[b][0].process(static_cast<double>(resL)));
-                resR = static_cast<float>(resPeak_[b][1].process(static_cast<double>(resR)));
+                if (bandGainDb != 0.0f)
+                {
+                    resL = static_cast<float>(resPeak_[b][0].process(static_cast<double>(resL)));
+                    resR = static_cast<float>(resPeak_[b][1].process(static_cast<double>(resR)));
+                }
             }
 
             // --- Presence (static peaking) ---
@@ -1319,7 +1326,11 @@ public:
                     const float a = std::abs(v);
                     if (a <= kKnee)
                         return v;
-                    const float s = kKnee + kHead * std::tanh((a - kKnee) / kHead);
+                    const float x = std::clamp((a - kKnee) / kHead, -5.0f, 5.0f);
+                    const float x2 = x * x;
+                    const float th = (x * (135135.0f + x2 * (17325.0f + x2 * (378.0f + x2))))
+                                   / (135135.0f + x2 * (62370.0f + x2 * (3150.0f + 28.0f * x2)));
+                    const float s = kKnee + kHead * th;
                     return std::copysign(std::min(s, 1.0f), v);
                 };
                 outL = softKnee(outL);
