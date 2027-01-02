@@ -13,7 +13,7 @@ class ResonanceAdvancedPanel;
 // fixed aspect resize 720 x 468 .. 1600 x 1040).
 // - No left sidebar, no card boxes, no dropshadows/gradients,
 //   no withAlpha() on normal fills.
-// - Top bar: orange scanlines, outlined SD-VOICE logo, v0.2.3 tag,
+// - Top bar: orange scanlines, outlined SD-VOICE logo, v0.2.4 tag,
 //   preset box, A/B slots, Copy A>B / B>A button, PDC badge (always
 //   visible), RES ADV. button. (No mockup RUN button.)
 // - Visualizer band: 2.4 s Audacity-style vocal waveform monitor

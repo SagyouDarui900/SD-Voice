@@ -298,7 +298,7 @@ void testVersionString()
 #ifdef JucePlugin_VersionString
     const juce::String v = JucePlugin_VersionString;
     std::cout << "versionString: JucePlugin_VersionString=\"" << v << "\"\n";
-    CHECK (v == "0.2.3");
+    CHECK (v == "0.2.4");
     std::cout << "  [OK] JucePlugin_VersionString = " << v << "\n";
 #else
     std::cerr << "FAILED: JucePlugin_VersionString is not defined\n";
@@ -425,12 +425,12 @@ void testShareTechMonoWidths()
     const float grW = widthAt ("-12.0", 9.2f, 1.0f);             // GR bar, valW 28 px
     const float grUnitW = widthAt ("-12.0 dB", 9.2f, 1.0f);      // GR bar + unit, valW 42 px
     const float badgeW = widthAt ("v?", 9.4f, 1.0f);             // version badge fallback, 40 px
-    const float badgeVerW = widthAt ("v0.2.3", 9.4f, 1.0f);     // version badge, normal text, 40 px
+    const float badgeVerW = widthAt ("v0.2.4", 9.4f, 1.0f);     // version badge, normal text, 40 px
     std::cout << "shareTechMono widths (px at sc=1.0): CLIP=" << clipW
               << ", D-DLT=" << tagW << ", SC=" << tagScW
               << ", scale=" << scaleW << ", GR=" << grW
               << ", GR+dB=" << grUnitW << ", badge=" << badgeW
-              << ", badge v0.2.3=" << badgeVerW << "\n";
+              << ", badge v0.2.4=" << badgeVerW << "\n";
     CHECK (clipW <= 34.0f);
     CHECK (tagW <= 38.0f);
     CHECK (tagScW <= 38.0f);
@@ -452,12 +452,12 @@ void testShareTechMonoWidths()
     const float grW09 = widthAt ("-12.0", 9.2f, 0.9f);
     const float grUnitW09 = widthAt ("-12.0 dB", 9.2f, 0.9f);
     const float badgeW09 = widthAt ("v?", 9.4f, 0.9f);
-    const float badgeVerW09 = widthAt ("v0.2.3", 9.4f, 0.9f);
+    const float badgeVerW09 = widthAt ("v0.2.4", 9.4f, 0.9f);
     std::cout << "shareTechMono widths (px at sc=0.9): CLIP=" << clipW09
               << ", D-DLT=" << tagW09 << ", SC=" << tagScW09
               << ", scale=" << scaleW09 << ", GR=" << grW09
               << ", GR+dB=" << grUnitW09 << " (box 37.8, margin 0.62)"
-              << ", badge=" << badgeW09 << ", badge v0.2.3=" << badgeVerW09 << "\n";
+              << ", badge=" << badgeW09 << ", badge v0.2.4=" << badgeVerW09 << "\n";
     CHECK (clipW09 <= 34.0f * 0.9f);
     CHECK (tagW09 <= 38.0f * 0.9f);
     CHECK (tagScW09 <= 38.0f * 0.9f);

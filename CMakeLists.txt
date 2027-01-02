@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Voice VERSION 0.2.3 LANGUAGES C CXX)
+project(SD-Voice VERSION 0.2.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,7 +18,7 @@ option(SD_VOICE_COPY_AFTER_BUILD "Copy VST3 plugin after build" OFF)
 
 juce_add_plugin(SD-Voice
     COMPANY_NAME "SD-Audio"
-    VERSION 0.2.3
+    VERSION 0.2.4
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
